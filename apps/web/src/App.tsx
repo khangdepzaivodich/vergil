@@ -82,17 +82,14 @@ export function App() {
       <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 px-6 lg:h-14 lg:px-10">
-          <h1 className="text-[14px] font-semibold tracking-tight text-zinc-900 lg:text-[15px]">
-            {PAGE_TITLES[activeTab]}
-          </h1>
-        </header>
-
         <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-10 lg:py-8">
           <div
             key={activeTab}
             className="page-fade-in mx-auto max-w-3xl xl:max-w-5xl 2xl:max-w-6xl"
           >
+            <h1 className="mb-6 text-2xl font-semibold tracking-tight text-zinc-900 lg:text-[28px]">
+              {PAGE_TITLES[activeTab]}
+            </h1>
             {activeTab === "monitor" && (
               <MonitorView
                 client={client}
