@@ -1,0 +1,20 @@
+{
+  "name": "vergil-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "lint": "pnpm -r --if-present lint",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "test:coverage": "pnpm --filter @vergil/contracts test:coverage",
+    "build:web": "pnpm --filter @vergil/web build",
+    "dev:web": "pnpm --filter @vergil/web dev",
+    "dev:desktop": "pnpm --filter @vergil/desktop tauri dev",
+    "audit:js": "pnpm audit --audit-level=high"
+  }
+}

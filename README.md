@@ -1,0 +1,74 @@
+# Vergil — Anti-Scam Desktop Guardian & Multi-Agent Core
+
+Monorepo cho hệ thống phát hiện và ngăn chặn lừa đảo trực tuyến thời gian thực (Web + Zalo/WhatsApp + File Downloads), xây dựng bằng **Tauri v2 (Rust)**, **React + TypeScript + Vite + Tailwind**, và **Rust Backend (`axum` + `tokio` + PostgreSQL)**.
+
+## Cấu trúc Monorepo & Phân công
+
+| Đường dẫn | Module | Phụ trách |
+|---|---|---|
+| `crates/shared-contract` | Rust domain types, validation, SSRF guard, PII redaction, `ApiError` | Khang (chung cả nhóm) |
+| `packages/contracts` | TypeScript + Zod schemas 1-1 với Rust, `VergilClient` (HTTP + Tauri IPC) | Khang (chung cả nhóm) |
+| `fixtures/contracts` | Golden JSON fixtures khóa đồng bộ schema Rust ↔ TypeScript | Chung cả nhóm |
+| `crates/agent-harness` | Multi-Agent harness (`OpenAI-compatible` + CLI harness adapters), `< 4s` parallel runner | Khang |
+| `crates/scam-detectors` | 4 agents: Domain/Lookalike, Content/Chat/PDF, Form/Visual, Explainer | Khang |
+| `crates/feedback-intel` | PostgreSQL feedback loop, ngưỡng cảnh báo & community threat list | Khang |
+| `crates/backend-server` | Production Axum API server (security headers, CORS, rate-limit, probes, `/metrics`) | Khang |
+| `apps/desktop` | Tauri v2 Desktop App (System Tray, UIA, Overlay, Clipboard/`Alt+Q`, File Watcher) | Kỳ |
+| `apps/web` | Shared UI cho Tauri Desktop + Web Demo trực tuyến cho Ban giám khảo | Chương |
+| `spec/` & `tasks/` | Capability Map, module specs (`SPEC-*.md`), plans và task checklists | Chung cả nhóm |
+
+## Yêu cầu môi trường
+
+- **Node.js `>= 22`** và **`pnpm 12.x`**
+- **Rust stable** (`rust-toolchain.toml` tự động chọn `stable` + `clippy` + `rustfmt`)
+- **Windows (cho Tauri v2 Desktop & build Rust native):** Visual Studio C++ Build Tools kèm **Windows 11 SDK** và WebView2 Runtime.
+- **PostgreSQL 16:** Chạy local qua Docker trong WSL (`wsl docker compose up -d postgres`) hoặc dùng Supabase PostgreSQL.
+
+## Quickstart
+
+### 1. Khởi chạy biến môi trường và PostgreSQL local (WSL Docker)
+
+```powershell
+Copy-Item .env.example .env
+wsl docker compose up -d postgres
+```
+
+### 2. Backend Rust (Khang)
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p backend-server
+```
+
+Kiểm tra nhanh server:
+- Liveness: `GET http://127.0.0.1:8080/api/v1/health/live`
+- Readiness (PostgreSQL): `GET http://127.0.0.1:8080/api/v1/health/ready`
+- Health summary: `GET http://127.0.0.1:8080/api/v1/health`
+- Prometheus RED metrics: `GET http://127.0.0.1:8080/metrics`
+
+### 3. TypeScript Contracts & Web Demo (Chương)
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run typecheck
+pnpm run test:coverage
+pnpm run dev:web
+```
+
+### 4. Tauri v2 Desktop App (Kỳ)
+
+```powershell
+pnpm install --frozen-lockfile
+cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+pnpm run dev:desktop
+```
+
+## Tài liệu kỹ thuật
+
+- [Capability Map](spec/capability-map.md)
+- [Spec: shared-contract (V1)](spec/SPEC-shared-contract.md)
+- [Runbook: High Error Rate](docs/runbooks/high-error-rate.md)
+- [Runbook: DB Readiness Failed](docs/runbooks/db-readiness-failed.md)
