@@ -44,7 +44,7 @@ shared-contract
 
 - [SPEC-shared-contract.md](./SPEC-shared-contract.md) — Status: `implemented`
 - [SPEC-agent-harness.md](./SPEC-agent-harness.md) — Status: `implemented`
-- [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `draft` (Khang — chờ duyệt)
-- [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `draft` (Khang — chờ duyệt)
+- [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `implemented`
+- [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `implemented`
 - [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `draft` (Kỳ — chờ duyệt)
 - [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `draft` (Chương — chờ duyệt)

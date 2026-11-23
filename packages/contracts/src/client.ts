@@ -7,10 +7,14 @@ import {
   HealthResponseSchema,
   MonthlyStatsSchema,
   ProtectionStatusSchema,
+  ProviderSettingsResponseSchema,
   ScanReportPageSchema,
   ScanReportSchema,
   ScanRequestSchema,
+  TestProviderRequestSchema,
+  TestProviderResponseSchema,
   ThreatListPageSchema,
+  UpdateProviderSettingsRequestSchema,
   type AlertUserAction,
   type EntryPoint,
   type FeedbackRequestInput,
@@ -19,12 +23,16 @@ import {
   type MonthlyStats,
   type ProtectionMode,
   type ProtectionStatus,
+  type ProviderSettingsResponse,
   type ScanHistoryQuery,
   type ScanReport,
   type ScanReportPage,
   type ScanRequestInput,
+  type TestProviderRequest,
+  type TestProviderResponse,
   type ThreatListPage,
   type ThreatSyncQuery,
+  type UpdateProviderSettingsRequest,
 } from "./schemas.js";
 
 export type RuntimeKind = "TAURI_DESKTOP" | "WEB_HTTP";
@@ -40,6 +48,15 @@ export interface VergilClient {
     signal?: AbortSignal,
   ): Promise<FeedbackResponse>;
   listThreats(query?: ThreatSyncQuery, signal?: AbortSignal): Promise<ThreatListPage>;
+  getProviderSettings(signal?: AbortSignal): Promise<ProviderSettingsResponse>;
+  updateProviderSettings(
+    input: UpdateProviderSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderSettingsResponse>;
+  testProviderConnection(
+    input?: TestProviderRequest,
+    signal?: AbortSignal,
+  ): Promise<TestProviderResponse>;
 }
 
 export interface DesktopControlClient extends VergilClient {
@@ -159,8 +176,50 @@ export class HttpVergilClient implements VergilClient {
     });
   }
 
+  public async getProviderSettings(
+    signal?: AbortSignal,
+  ): Promise<ProviderSettingsResponse> {
+    return this.request({
+      method: "GET",
+      path: "/api/v1/providers",
+      schema: ProviderSettingsResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async updateProviderSettings(
+    input: UpdateProviderSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderSettingsResponse> {
+    const validated = UpdateProviderSettingsRequestSchema.parse(input);
+    return this.request({
+      method: "PUT",
+      path: "/api/v1/providers",
+      body: validated,
+      schema: ProviderSettingsResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async testProviderConnection(
+    input: TestProviderRequest = {},
+    signal?: AbortSignal,
+  ): Promise<TestProviderResponse> {
+    const validated = TestProviderRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/providers/test",
+      body: validated,
+      schema: TestProviderResponseSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
   private async request<TSchema extends z.ZodType>(params: {
-    method: "GET" | "POST";
+    method: "GET" | "POST" | "PUT";
     path: string;
     body?: unknown;
     extraHeaders?: Record<string, string>;
@@ -316,6 +375,26 @@ export class TauriVergilClient implements DesktopControlClient {
     signal?: AbortSignal,
   ): Promise<ThreatListPage> {
     return this.httpFallback.listThreats(query, signal);
+  }
+
+  public getProviderSettings(
+    signal?: AbortSignal,
+  ): Promise<ProviderSettingsResponse> {
+    return this.httpFallback.getProviderSettings(signal);
+  }
+
+  public updateProviderSettings(
+    input: UpdateProviderSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<ProviderSettingsResponse> {
+    return this.httpFallback.updateProviderSettings(input, signal);
+  }
+
+  public testProviderConnection(
+    input?: TestProviderRequest,
+    signal?: AbortSignal,
+  ): Promise<TestProviderResponse> {
+    return this.httpFallback.testProviderConnection(input, signal);
   }
 
   public async getProtectionStatus(): Promise<ProtectionStatus> {

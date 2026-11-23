@@ -1,8 +1,10 @@
 pub mod cli_harness;
+pub mod manager;
 pub mod openai_compat;
 pub mod registry;
 
 pub use cli_harness::{CliHarnessKind, CliHarnessProvider};
+pub use manager::{from_provider_dto, is_binary_available, to_provider_dto, ProviderManager};
 pub use openai_compat::OpenAiCompatibleProvider;
 pub use registry::ProviderRegistry;
 

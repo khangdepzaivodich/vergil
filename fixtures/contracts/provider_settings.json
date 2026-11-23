@@ -1,0 +1,30 @@
+{
+  "defaultProvider": "OPENAI_COMPATIBLE",
+  "agentOverrides": {
+    "EXPLAINER": "CLI_CLAUDE"
+  },
+  "openaiCompat": {
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "visionModel": "gpt-4o-mini",
+    "hasApiKey": true,
+    "apiKeyHint": "sk-...4f9a"
+  },
+  "cliHarnesses": [
+    {
+      "provider": "CLI_CLAUDE",
+      "binary": "claude",
+      "isAvailable": false
+    },
+    {
+      "provider": "CLI_CODEX",
+      "binary": "codex",
+      "isAvailable": false
+    },
+    {
+      "provider": "CLI_ANTIGRAVITY",
+      "binary": "antigravity",
+      "isAvailable": true
+    }
+  ]
+}

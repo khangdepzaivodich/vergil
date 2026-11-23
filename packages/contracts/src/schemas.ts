@@ -363,6 +363,79 @@ export const ScanStartedEventSchema = z.object({
 });
 export type ScanStartedEvent = z.infer<typeof ScanStartedEventSchema>;
 
+export const ProviderKindSchema = z.enum([
+  "OPENAI_COMPATIBLE",
+  "CLI_CLAUDE",
+  "CLI_CODEX",
+  "CLI_ANTIGRAVITY",
+]);
+export type ProviderKind = z.infer<typeof ProviderKindSchema>;
+
+export const OpenAiCompatSettingsViewSchema = z.object({
+  baseUrl: z.string(),
+  model: z.string(),
+  visionModel: z.string().optional(),
+  hasApiKey: z.boolean(),
+  apiKeyHint: z.string().optional(),
+});
+export type OpenAiCompatSettingsView = z.infer<
+  typeof OpenAiCompatSettingsViewSchema
+>;
+
+export const CliHarnessStatusSchema = z.object({
+  provider: ProviderKindSchema,
+  binary: z.string(),
+  isAvailable: z.boolean(),
+});
+export type CliHarnessStatus = z.infer<typeof CliHarnessStatusSchema>;
+
+export const ProviderSettingsResponseSchema = z.object({
+  defaultProvider: ProviderKindSchema,
+  agentOverrides: z
+    .partialRecord(AgentKindSchema, ProviderKindSchema)
+    .default({}),
+  openaiCompat: OpenAiCompatSettingsViewSchema,
+  cliHarnesses: z.array(CliHarnessStatusSchema),
+});
+export type ProviderSettingsResponse = z.infer<
+  typeof ProviderSettingsResponseSchema
+>;
+
+export const OpenAiCompatSettingsUpdateSchema = z.object({
+  baseUrl: z.string().max(MAX_URL_LEN).optional(),
+  apiKey: z.string().max(512).optional(),
+  model: z.string().max(200).optional(),
+  visionModel: z.string().max(200).optional(),
+});
+export type OpenAiCompatSettingsUpdate = z.infer<
+  typeof OpenAiCompatSettingsUpdateSchema
+>;
+
+export const UpdateProviderSettingsRequestSchema = z.object({
+  defaultProvider: ProviderKindSchema.optional(),
+  agentOverrides: z
+    .partialRecord(AgentKindSchema, ProviderKindSchema)
+    .optional(),
+  openaiCompat: OpenAiCompatSettingsUpdateSchema.optional(),
+});
+export type UpdateProviderSettingsRequest = z.infer<
+  typeof UpdateProviderSettingsRequestSchema
+>;
+
+export const TestProviderRequestSchema = z.object({
+  provider: ProviderKindSchema.optional(),
+});
+export type TestProviderRequest = z.infer<typeof TestProviderRequestSchema>;
+
+export const TestProviderResponseSchema = z.object({
+  ok: z.boolean(),
+  provider: ProviderKindSchema,
+  model: z.string().optional(),
+  latencyMs: z.number().int().nonnegative(),
+  message: z.string(),
+});
+export type TestProviderResponse = z.infer<typeof TestProviderResponseSchema>;
+
 export interface ScanHistoryQuery {
   page?: number;
   pageSize?: number;

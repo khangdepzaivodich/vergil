@@ -29,6 +29,7 @@ pub use guardrails::{
 };
 pub use orchestrator::{fallback_explain, Orchestrator};
 pub use provider::{
-    CliHarnessKind, CliHarnessProvider, LlmImage, LlmJsonResponse, LlmProvider, LlmRequest,
-    OpenAiCompatibleProvider, ProviderRegistry,
+    from_provider_dto, is_binary_available, to_provider_dto, CliHarnessKind, CliHarnessProvider,
+    LlmImage, LlmJsonResponse, LlmProvider, LlmRequest, OpenAiCompatibleProvider, ProviderManager,
+    ProviderRegistry,
 };

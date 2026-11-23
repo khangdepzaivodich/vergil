@@ -8,6 +8,7 @@ import {
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
+  ProviderSettingsResponseSchema,
   SCHEMA_VERSION,
   ScanReportSchema,
   ScanRequestSchema,
@@ -56,6 +57,12 @@ describe("Golden JSON fixture parity (Rust <-> TypeScript)", () => {
     const ipc = DesktopIpcStateSchema.parse(loadFixture("desktop_ipc_state.json"));
     expect(ipc.status.mode).toBe("STRICT_GUARD");
     expect(ipc.monthlyStats.totalBlocked).toBe(14);
+
+    const providers = ProviderSettingsResponseSchema.parse(
+      loadFixture("provider_settings.json"),
+    );
+    expect(providers.defaultProvider).toBe("OPENAI_COMPATIBLE");
+    expect(providers.cliHarnesses).toHaveLength(3);
   });
 
   it("rejects disallowed URL schemes, embedded credentials, and empty chat input", () => {

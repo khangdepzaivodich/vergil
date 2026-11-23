@@ -151,6 +151,42 @@ describe("HttpVergilClient", () => {
     const page = await okClient.listScans({ page: 1, pageSize: 20, channel: "WEB_URL" });
     expect(page.data).toHaveLength(1);
 
+    const providerFixture = loadFixture("provider_settings.json");
+    const providerClient = new HttpVergilClient({
+      baseUrl: "http://127.0.0.1:8080",
+      fetchImpl: vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url).endsWith("/providers/test")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              provider: "OPENAI_COMPATIBLE",
+              model: "gpt-4o-mini",
+              latencyMs: 42,
+              message: "Connected",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        expect(["GET", "PUT"]).toContain(init?.method);
+        return new Response(JSON.stringify(providerFixture), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    });
+    expect((await providerClient.getProviderSettings()).defaultProvider).toBe(
+      "OPENAI_COMPATIBLE",
+    );
+    expect(
+      (
+        await providerClient.updateProviderSettings({
+          defaultProvider: "OPENAI_COMPATIBLE",
+          openaiCompat: { model: "gpt-4o-mini" },
+        })
+      ).openaiCompat.hasApiKey,
+    ).toBe(true);
+    expect((await providerClient.testProviderConnection()).ok).toBe(true);
+
     const badSchemaClient = new HttpVergilClient({
       baseUrl: "http://127.0.0.1:8080",
       fetchImpl: vi.fn<typeof fetch>(async () => {
@@ -214,7 +250,23 @@ describe("TauriVergilClient & createVergilClient", () => {
     });
 
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
-      const body = String(url).includes("/threats") ? threats : health;
+      const target = String(url);
+      if (target.endsWith("/providers/test")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            provider: "OPENAI_COMPATIBLE",
+            latencyMs: 12,
+            message: "OK",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const body = target.includes("/providers")
+        ? loadFixture("provider_settings.json")
+        : target.includes("/threats")
+          ? threats
+          : health;
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -228,6 +280,13 @@ describe("TauriVergilClient & createVergilClient", () => {
 
     expect((await desktopClient.getHealth()).status).toBe("OK");
     expect((await desktopClient.listThreats()).data).toHaveLength(1);
+    expect((await desktopClient.getProviderSettings()).defaultProvider).toBe(
+      "OPENAI_COMPATIBLE",
+    );
+    expect((await desktopClient.updateProviderSettings({})).defaultProvider).toBe(
+      "OPENAI_COMPATIBLE",
+    );
+    expect((await desktopClient.testProviderConnection()).ok).toBe(true);
     expect((await desktopClient.listScans()).data).toHaveLength(1);
     expect(
       (

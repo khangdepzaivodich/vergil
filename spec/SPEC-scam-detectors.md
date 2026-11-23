@@ -8,7 +8,7 @@
 Triển khai 4 agent phát hiện lừa đảo chuyên biệt cho bối cảnh Việt Nam (`crates/scam-detectors`) và đấu nối hoàn chỉnh vào endpoint `POST /api/v1/scans` của `crates/backend-server`:
 
 1. **Domain Agent (`US-10`, `US-16`, sau MVP `US-09`):** Phân tích URL, phát hiện tên miền giả mạo (lookalike/homograph/punycode/subdomain spoofing) đối chiếu bộ thương hiệu Việt Nam trọng yếu, kiểm tra tuổi domain (RDAP/WHOIS kèm cache TTL), kiểm tra chứng chỉ TLS/SSL, và phát hiện cloaking (V1.1).
-2. **Content & Chat Agent (`US-11`, `US-17`):** Phân tích ngôn ngữ thao túng tâm lý tiếng Việt trên trang web, đoạn chat Zalo/WhatsApp và văn bản trích từ file PDF (thúc giục chuyển khoản gấp, yêu cầu OTP/thẻ, giả danh công an/thuế/ngân hàng, dụ cài file `.apk`/app lạ).
+2. **Content Agent (`US-11`, `US-17` — Privacy-First):** Phân tích ngôn ngữ thao túng tâm lý tiếng Việt trên **nội dung trang web (`URL.pageTitle`, `URL.extractedText`) và văn bản trích từ file PDF (`FILE.extractedPdfText`)** (thúc giục chuyển khoản gấp, yêu cầu OTP/thẻ, giả danh công an/thuế/ngân hàng, dụ cài file `.apk`/app lạ). **Quyết định bảo mật riêng tư:** Không phân tích hay gửi nội dung đoạn chat cá nhân (`ScanInput::Chat.text`) lên LLM/backend; với payload `CHAT`, hệ thống chỉ kiểm tra các URL đính kèm (`extractedUrls`) qua `DomainAgent` hoặc ảnh giao diện/bill người dùng chủ động chụp (`imageBase64`) qua `FormVisualAgent`.
 3. **Form/Visual Agent (`US-12`, `US-18`):** Phát hiện form thu thập OTP/mật khẩu/số thẻ nguy hiểm từ `htmlSnippet` và phát hiện giao diện/biên lai chuyển khoản (bill) giả mạo ngân hàng/MoMo/Shopee từ ảnh chụp (`screenshotBase64`, `imageBase64`) bằng Vision model.
 4. **Explainer Agent (`US-19`):** Tổng hợp bằng chứng từ 3 agent trên, viết cảnh báo tiếng Việt dễ hiểu cho người dùng phổ thông (`headlineVi`, `explanationVi`, `reasonsVi`), tạo `shareableSummaryVi` sẵn sàng cho nút hỏi người thân (`US-05`), và sinh **1–2 câu hỏi kiểm chứng nhanh** (`verifyQuestions`) gắn sát kịch bản đang gặp.
 
@@ -75,8 +75,9 @@ crates/scam-detectors/
   - Kiểm tra kết nối HTTPS/TLS (trang không dùng HTTPS hoặc cert lỗi/tự ký khi có từ khóa đăng nhập/ngân hàng → tăng điểm rủi ro).
   - Nếu RDAP/TLS timeout, giữ nguyên điểm từ tầng lookalike/URL mà không chặn pipeline.
 
-### 3. Content & Chat Agent (`US-11`, `US-17`)
-- Áp dụng cho `URL.extracted_text`, `URL.page_title`, `CHAT.text`, và `FILE.extracted_pdf_text`.
+### 3. Content Agent (`US-11`, `US-17` — Privacy-First)
+- Áp dụng **chỉ** cho `URL.extracted_text`, `URL.page_title`, và `FILE.extracted_pdf_text` (kèm cờ `FILE.is_double_extension` và `URL.active_remote_tools`).
+- **Bảo vệ quyền riêng tư người dùng:** Bỏ qua hoàn toàn `CHAT.text` (không trích xuất, không lưu, không gửi nội dung tin nhắn cá nhân ra LLM). Nếu nhận `ScanInput::Chat`, chỉ để `DomainAgent` phân tích `extracted_urls` (nếu có) và `FormVisualAgent` phân tích `image_base64` (nếu người dùng chủ động chụp bill/giao diện).
 - **Tín hiệu rule-based tiếng Việt (chạy trước, `< 5ms`):**
   - Nhóm `OTP_CARD_HARVEST`: yêu cầu đọc/gửi/nhập mã OTP, số thẻ, CVV, mật khẩu ngân hàng.
   - Nhóm `URGENCY_COERCION`: "chuyển khoản gấp", "khóa tài khoản trong X phút", "lệnh bắt/triệu tập công an", "xác minh VNeID cấp tốc".

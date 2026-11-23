@@ -114,6 +114,13 @@ Total guaranteed response <= 3600ms (< 4000ms SLA)
   - Xuất Prometheus metrics với bounded labels: `vergil_agent_calls_total{agent,provider,outcome}`, `vergil_agent_duration_seconds{agent,provider}`, `vergil_llm_retries_total{provider,reason}`.
   - Không log prompt thô hoặc ảnh base64; chỉ log `request_id`, `agent`, `provider`, `latency_ms`, `score`, `timed_out`, `error_kind`.
 
+### 4. Runtime Provider & External Harness Connection Management (BYOK)
+- Backend cung cấp API quản lý kết nối AI & Agent Harness (không yêu cầu khởi động lại server, không bao giờ trả `apiKey` thô ra response hoặc log):
+  - `GET /api/v1/providers`: Trả `ProviderSettingsResponse` gồm `defaultProvider`, `agentOverrides`, thông tin `openaiCompat` đã che khóa (`hasApiKey`, `apiKeyHint`), và danh sách khả dụng `cliHarnesses` (`claude`, `codex`, `antigravity` tự dò trên PATH).
+  - `PUT /api/v1/providers`: Cập nhật cấu hình `OpenAI-compatible` (`baseUrl`, `apiKey`, `model`, `visionModel`) hoặc đổi `defaultProvider` / `agentOverrides` sang `CLI_CLAUDE`, `CLI_CODEX`, `CLI_ANTIGRAVITY` và hot-swap `ProviderRegistry` nguyên tử.
+  - `POST /api/v1/providers/test`: Kiểm tra kết nối trực tiếp tới provider đang chọn (gửi ping JSON tối giản hoặc xác minh tiến trình CLI allowlisted) và trả `TestProviderResponse { ok, provider, model, latencyMs, message }`.
+- Kiểm soát truy cập: bảo vệ bởi cờ `PROVIDER_ADMIN_ENABLED` (mặc định `true` cho local/desktop, tắt hoặc kết hợp `AUTH_MODE=api_key` trên public deployment).
+
 ## Code Style
 
 ```rust

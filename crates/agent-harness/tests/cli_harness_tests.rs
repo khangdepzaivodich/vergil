@@ -1,7 +1,4 @@
-use agent_harness::{CliHarnessKind, CliHarnessProvider, HarnessError, LlmProvider, LlmRequest};
-use std::time::Duration;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+use agent_harness::{CliHarnessKind, CliHarnessProvider, HarnessError};
 
 #[test]
 fn cli_harness_rejects_non_allowlisted_or_shell_binaries() {
@@ -27,7 +24,11 @@ fn cli_harness_rejects_non_allowlisted_or_shell_binaries() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cli_harness_executes_allowlisted_subprocess_and_enforces_timeout() -> TestResult {
+async fn cli_harness_executes_allowlisted_subprocess_and_enforces_timeout(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use agent_harness::{LlmProvider, LlmRequest};
+    use std::time::Duration;
+
     let ok_provider = CliHarnessProvider::with_custom_allowlist(
         "cli_test_ok",
         "printf",

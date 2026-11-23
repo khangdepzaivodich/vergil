@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod ipc;
+pub mod provider_config;
 pub mod redaction;
 pub mod types;
 pub mod validation;
@@ -13,6 +14,11 @@ pub use error::{ApiError, ApiErrorBody, ApiErrorCode, FieldViolation};
 pub use ipc::{
     AlertUserAction, DesktopIpcState, MonthlyStats, ProtectionMode, ProtectionStatus,
     ScanStartedEvent,
+};
+pub use provider_config::{
+    mask_api_key_hint, CliHarnessStatus, OpenAiCompatSettingsUpdate, OpenAiCompatSettingsView,
+    ProviderKindDto, ProviderSettingsResponse, TestProviderRequest, TestProviderResponse,
+    UpdateProviderSettingsRequest,
 };
 pub use redaction::{build_safe_preview, redact_sensitive_text, redact_url_for_preview};
 pub use types::{

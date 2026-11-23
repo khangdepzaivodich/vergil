@@ -1,9 +1,9 @@
 use serde::{de::DeserializeOwned, Serialize};
 use shared_contract::{
-    build_safe_preview, is_private_or_reserved_ip, redact_sensitive_text, redact_url_for_preview,
-    validate_public_http_url, ApiError, DesktopIpcState, FeedbackRequest, FeedbackResponse,
-    HealthResponse, PaginatedResult, PaginationQuery, ScanChannel, ScanInput, ScanReport,
-    ScanRequest, ThreatEntry, SCHEMA_VERSION,
+    build_safe_preview, is_private_or_reserved_ip, mask_api_key_hint, redact_sensitive_text,
+    redact_url_for_preview, validate_public_http_url, ApiError, DesktopIpcState, FeedbackRequest,
+    FeedbackResponse, HealthResponse, PaginatedResult, PaginationQuery, ProviderSettingsResponse,
+    ScanChannel, ScanInput, ScanReport, ScanRequest, ThreatEntry, SCHEMA_VERSION,
 };
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -57,6 +57,12 @@ fn golden_fixtures_roundtrip_without_drift() -> TestResult {
     let _threats: PaginatedResult<ThreatEntry> = assert_roundtrip("threat_list_page.json")?;
     let _health: HealthResponse = assert_roundtrip("health_response.json")?;
     let _ipc: DesktopIpcState = assert_roundtrip("desktop_ipc_state.json")?;
+    let _providers: ProviderSettingsResponse = assert_roundtrip("provider_settings.json")?;
+    assert_eq!(
+        mask_api_key_hint("sk-proj-12345678904f9a").as_deref(),
+        Some("sk-...4f9a")
+    );
+    assert_eq!(mask_api_key_hint(""), None);
     Ok(())
 }
 
