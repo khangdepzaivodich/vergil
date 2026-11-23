@@ -38,17 +38,170 @@ const REMOTE_ACCESS_TOOLS: &[(&str, &str)] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RawBrowserObservation {
-    browser_name: String,
-    window_title: String,
-    raw_url: String,
+pub struct CapturedBrowserTab {
+    pub browser_name: String,
+    pub window_title: String,
+    pub url: String,
+    pub host: String,
 }
 
-/// Starts the background real-time active browser watcher (`x-win` OS poller thread +
+/// Captures the currently focused browser tab (or the top-most visible browser window in Z-order
+/// when the foreground window is Vergil itself or empty). Returns `None` if no supported browser
+/// window with a valid URL is found.
+#[must_use]
+pub fn capture_active_browser() -> Option<CapturedBrowserTab> {
+    let win = resolve_target_browser_window()?;
+    let browser_name = match_browser_name(&win.info.exec_name, &win.info.name)?;
+    let raw_url = extract_browser_url(&win)?;
+    let (url, host) = normalize_browser_url(&raw_url)?;
+    Some(CapturedBrowserTab {
+        browser_name: browser_name.to_owned(),
+        window_title: win.title,
+        url,
+        host,
+    })
+}
+
+fn resolve_target_browser_window() -> Option<x_win::WindowInfo> {
+    if let Ok(active) = x_win::get_active_window() {
+        if active.id != 0 {
+            if match_browser_name(&active.info.exec_name, &active.info.name).is_some() {
+                return Some(active);
+            }
+            let exec_lower = active.info.exec_name.to_ascii_lowercase();
+            let is_vergil = exec_lower.contains("vergil");
+            if !is_vergil {
+                return None;
+            }
+        }
+    }
+
+    // Foreground window is empty (e.g. taskbar/desktop/no focus) or Vergil itself:
+    // inspect top-most visible browser window in Win32 Z-order.
+    let windows = x_win::get_open_windows().ok()?;
+    windows.into_iter().find(|w| {
+        w.id != 0
+            && !w.title.trim().is_empty()
+            && match_browser_name(&w.info.exec_name, &w.info.name).is_some()
+    })
+}
+
+fn extract_browser_url(win: &x_win::WindowInfo) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if let Some(url) = extract_windows_uia_url(win.id) {
+        return Some(url);
+    }
+
+    let fallback = x_win::get_browser_url(win).ok()?;
+    let trimmed = fallback.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_windows_uia_url(hwnd_u32: u32) -> Option<String> {
+    use uiautomation::patterns::UIValuePattern;
+    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
+    use uiautomation::UIAutomation;
+
+    if hwnd_u32 == 0 {
+        return None;
+    }
+
+    let automation = UIAutomation::new()
+        .or_else(|_| UIAutomation::new_direct())
+        .ok()?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd_u32 as isize))
+        .ok()?;
+
+    // 1. Address bar Edit with Ctrl+L AccessKey (works across Chrome, Edge, CocCoc, Brave, Opera, any locale)
+    if let (Ok(c_edit), Ok(c_key)) = (
+        automation.create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::Edit as i32),
+            None,
+        ),
+        automation.create_property_condition(UIProperty::AccessKey, Variant::from("Ctrl+L"), None),
+    ) {
+        if let Ok(cond) = automation.create_and_condition(c_edit, c_key) {
+            if let Ok(el) = root.find_first(TreeScope::Descendants, &cond) {
+                if let Ok(pat) = el.get_pattern::<UIValuePattern>() {
+                    if let Ok(val) = pat.get_value() {
+                        if normalize_browser_url(&val).is_some() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Chromium Document root element (exposes canonical https://... URL regardless of address bar state)
+    if let Ok(c_doc) = automation.create_property_condition(
+        UIProperty::ControlType,
+        Variant::from(ControlType::Document as i32),
+        None,
+    ) {
+        if let Ok(el) = root.find_first(TreeScope::Descendants, &c_doc) {
+            if let Ok(pat) = el.get_pattern::<UIValuePattern>() {
+                if let Ok(val) = pat.get_value() {
+                    if normalize_browser_url(&val).is_some() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Firefox urlbar-input AutomationId
+    if let Ok(c_ff) = automation.create_property_condition(
+        UIProperty::AutomationId,
+        Variant::from("urlbar-input"),
+        None,
+    ) {
+        if let Ok(el) = root.find_first(TreeScope::Descendants, &c_ff) {
+            if let Ok(pat) = el.get_pattern::<UIValuePattern>() {
+                if let Ok(val) = pat.get_value() {
+                    if normalize_browser_url(&val).is_some() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. General fallback: inspect visible Edit controls for the first URL-shaped value
+    if let Ok(c_edit) = automation.create_property_condition(
+        UIProperty::ControlType,
+        Variant::from(ControlType::Edit as i32),
+        None,
+    ) {
+        if let Ok(edits) = root.find_all(TreeScope::Descendants, &c_edit) {
+            for el in edits.into_iter().take(12) {
+                if let Ok(pat) = el.get_pattern::<UIValuePattern>() {
+                    if let Ok(val) = pat.get_value() {
+                        if normalize_browser_url(&val).is_some() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Starts the background real-time active browser watcher (OS poller thread +
 /// async Tokio triage & scan pipeline). Emits `vergil://active-browser`,
-/// `vergil://browser-activity`, and `vergil://scan-completed` to the desktop webview.
+/// `vergil://scan-started`, `vergil://browser-activity`, and `vergil://scan-completed`.
 pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
-    let (tx, mut rx) = mpsc::channel::<RawBrowserObservation>(32);
+    let (tx, mut rx) = mpsc::channel::<CapturedBrowserTab>(32);
 
     let poll_state = Arc::clone(&state);
     std::thread::Builder::new()
@@ -60,30 +213,15 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 if !poll_state.is_protection_enabled() {
                     continue;
                 }
-                let Ok(win) = x_win::get_active_window() else {
+                let Some(tab) = capture_active_browser() else {
                     continue;
                 };
-                let Some(browser_name) = match_browser_name(&win.info.exec_name, &win.info.name)
-                else {
-                    continue;
-                };
-                let raw_url = x_win::get_browser_url(&win).unwrap_or_default();
-                let trimmed_url = raw_url.trim().to_owned();
-                if trimmed_url.is_empty() {
-                    continue;
-                }
-                let key = (trimmed_url.clone(), win.title.clone());
+                let key = (tab.url.clone(), tab.window_title.clone());
                 if last_sent.as_ref() == Some(&key) {
                     continue;
                 }
                 last_sent = Some(key);
-
-                let obs = RawBrowserObservation {
-                    browser_name: browser_name.to_owned(),
-                    window_title: win.title,
-                    raw_url: trimmed_url,
-                };
-                if tx.blocking_send(obs).is_err() {
+                if tx.blocking_send(tab).is_err() {
                     break;
                 }
             }
@@ -94,41 +232,38 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
         let mut seen_urls: HashMap<String, Instant> = HashMap::new();
         let mut sys = System::new();
 
-        while let Some(obs) = rx.recv().await {
+        while let Some(tab) = rx.recv().await {
             if !state.is_protection_enabled() {
                 continue;
             }
-            let Some((normalized_url, host)) = normalize_browser_url(&obs.raw_url) else {
-                continue;
-            };
 
             let snapshot = ActiveBrowserSnapshot {
-                browser_name: obs.browser_name.clone(),
-                window_title: obs.window_title.clone(),
-                url: Some(normalized_url.clone()),
-                host: Some(host.clone()),
+                browser_name: tab.browser_name.clone(),
+                window_title: tab.window_title.clone(),
+                url: Some(tab.url.clone()),
+                host: Some(tab.host.clone()),
                 observed_at: Utc::now(),
             };
             state.set_active_browser(snapshot.clone());
             let _ = app.emit("vergil://active-browser", &snapshot);
 
-            if let Some(last_seen) = seen_urls.get(&normalized_url) {
+            if let Some(last_seen) = seen_urls.get(&tab.url) {
                 if last_seen.elapsed() < URL_CACHE_TTL {
                     continue;
                 }
             }
-            if state.is_host_temporarily_allowed(&host) {
+            if state.is_host_temporarily_allowed(&tab.host) {
                 continue;
             }
             if seen_urls.len() >= MAX_URL_CACHE {
                 seen_urls.retain(|_, ts| ts.elapsed() < URL_CACHE_TTL);
             }
-            seen_urls.insert(normalized_url.clone(), Instant::now());
+            seen_urls.insert(tab.url.clone(), Instant::now());
 
             let triage_req = TriageRequest {
-                url: normalized_url.clone(),
-                window_title: Some(obs.window_title.clone()),
-                browser_name: Some(obs.browser_name.clone()),
+                url: tab.url.clone(),
+                window_title: Some(tab.window_title.clone()),
+                browser_name: Some(tab.browser_name.clone()),
                 page_excerpt: None,
             };
 
@@ -138,10 +273,10 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                     let event = BrowserActivityEvent {
                         id: Uuid::new_v4(),
                         observed_at: Utc::now(),
-                        browser_name: obs.browser_name,
-                        window_title: obs.window_title,
-                        url: normalized_url,
-                        host,
+                        browser_name: tab.browser_name,
+                        window_title: tab.window_title,
+                        url: tab.url,
+                        host: tab.host,
                         triage: TriageResponse {
                             should_scan: false,
                             decision: TriageDecision::ScanUntrustedUnknown,
@@ -163,10 +298,10 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 let event = BrowserActivityEvent {
                     id: Uuid::new_v4(),
                     observed_at: Utc::now(),
-                    browser_name: obs.browser_name,
-                    window_title: obs.window_title,
-                    url: normalized_url,
-                    host,
+                    browser_name: tab.browser_name,
+                    window_title: tab.window_title,
+                    url: tab.url,
+                    host: tab.host,
                     triage,
                     scan_report: None,
                     scan_error: None,
@@ -179,7 +314,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             let started_evt = ScanStartedEvent {
                 scan_id: Uuid::new_v4(),
                 channel: ScanChannel::WebUrl,
-                target_preview: normalized_url.clone(),
+                target_preview: tab.url.clone(),
             };
             let _ = app.emit("vergil://scan-started", &started_evt);
 
@@ -188,8 +323,8 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 client_id: Some(state.client_id()),
                 channel: ScanChannel::WebUrl,
                 input: ScanInput::Url {
-                    url: normalized_url.clone(),
-                    page_title: Some(obs.window_title.clone()),
+                    url: tab.url.clone(),
+                    page_title: Some(tab.window_title.clone()),
                     html_snippet: None,
                     extracted_text: None,
                     screenshot_base64: None,
@@ -214,10 +349,10 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             let event = BrowserActivityEvent {
                 id: Uuid::new_v4(),
                 observed_at: Utc::now(),
-                browser_name: obs.browser_name,
-                window_title: obs.window_title,
-                url: normalized_url,
-                host,
+                browser_name: tab.browser_name,
+                window_title: tab.window_title,
+                url: tab.url,
+                host: tab.host,
                 triage,
                 scan_report,
                 scan_error,
