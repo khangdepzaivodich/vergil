@@ -16,8 +16,9 @@ use feedback_intel::IntelError;
 use shared_contract::{
     ApiErrorCode, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation, HealthResponse,
     LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
-    ScanHistoryQuery, ScanReport, ScanRequest, TestProviderRequest, TestProviderResponse,
-    ThreatEntry, ThreatSyncQuery, UpdateProviderSettingsRequest, SCHEMA_VERSION,
+    ScanHistoryQuery, ScanReport, ScanRequest, TestLayaResponse, TestProviderRequest,
+    TestProviderResponse, ThreatEntry, ThreatSyncQuery, TriageRequest, TriageResponse,
+    UpdateProviderSettingsRequest, SCHEMA_VERSION,
 };
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
@@ -38,6 +39,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/metrics", get(prometheus_metrics))
         .route("/api/v1/scans", post(create_scan).get(list_scans))
         .route("/api/v1/scans/{id}", get(get_scan))
+        .route("/api/v1/triage", post(triage_url))
+        .route("/api/v1/triage/test", post(test_laya_connection))
         .route("/api/v1/feedback", post(submit_feedback))
         .route("/api/v1/threats", get(list_threats))
         .route(
@@ -312,6 +315,39 @@ async fn test_provider_connection(
     }
     let result = state.providers.test_connection(payload.provider).await;
     Ok(Json(result))
+}
+
+async fn triage_url(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<TriageRequest>,
+) -> Result<Json<TriageResponse>, AppError> {
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+
+    let decision = state
+        .triage_engine
+        .evaluate(&payload)
+        .await
+        .map_err(|err| map_harness_error(err, ctx.request_id))?;
+
+    Ok(Json(decision))
+}
+
+async fn test_laya_connection(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TestLayaResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    Ok(Json(state.providers.test_laya_connection().await))
 }
 
 fn map_harness_error(err: HarnessError, request_id: Uuid) -> AppError {

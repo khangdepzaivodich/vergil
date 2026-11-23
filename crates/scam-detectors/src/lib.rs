@@ -1,10 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Specialized scam detection agents for Vietnamese phishing, lookalike domains,
-//! deceptive web/PDF content, fake OTP/payment forms & bills, and Vietnamese explanations.
-//!
-//! Privacy guarantee: private chat message text (`ScanInput::Chat.text`) is NEVER analyzed
-//! or forwarded to LLMs.
+//! deceptive web/Zalo/WhatsApp/PDF content, fake OTP/payment forms & bills,
+//! two-stage Laya System 1 triage, and Vietnamese explanations.
 
 pub mod brands_vn;
 pub mod cloaking;
@@ -13,6 +11,7 @@ pub mod domain_agent;
 pub mod explainer_agent;
 pub mod form_visual_agent;
 pub mod lookalike;
+pub mod triage_gate;
 
 pub use brands_vn::{is_official_domain, BrandEntry, VN_BRANDS};
 pub use cloaking::{check_cloaking, CloakingReport};
@@ -21,9 +20,11 @@ pub use domain_agent::DomainAgent;
 pub use explainer_agent::LlmExplainerAgent;
 pub use form_visual_agent::FormVisualAgent;
 pub use lookalike::{detect_lookalike, normalize_confusables, LookalikeMatch};
+pub use triage_gate::{is_routine_trusted_domain, TriageEngine};
 
 use agent_harness::{
-    ExplainerAgent, Orchestrator, ProviderManager, ScamAgent, ThresholdProvider, TimeBudgets,
+    ExplainerAgent, NoopThreatLookup, Orchestrator, ProviderManager, ScamAgent, ThreatLookup,
+    ThresholdProvider, TimeBudgets,
 };
 use std::env;
 use std::sync::Arc;
@@ -50,8 +51,8 @@ impl DetectorConfig {
     }
 }
 
-/// Builds a production `Orchestrator` backed by the live hot-swappable `ProviderManager`
-/// and injectable `ThresholdProvider` (from `feedback-intel` or default).
+/// Builds a production `Orchestrator` backed by the live hot-swappable `ProviderManager`,
+/// injectable `ThresholdProvider` (`US-22`), and `ThreatLookup` (`US-22`/`US-23`).
 #[must_use]
 pub fn build_orchestrator(
     providers: Arc<ProviderManager>,
@@ -59,10 +60,28 @@ pub fn build_orchestrator(
     budgets: TimeBudgets,
     detector_cfg: DetectorConfig,
 ) -> Orchestrator {
+    build_orchestrator_with_threats(
+        providers,
+        thresholds,
+        Arc::new(NoopThreatLookup),
+        budgets,
+        detector_cfg,
+    )
+}
+
+#[must_use]
+pub fn build_orchestrator_with_threats(
+    providers: Arc<ProviderManager>,
+    thresholds: Arc<dyn ThresholdProvider>,
+    threats: Arc<dyn ThreatLookup>,
+    budgets: TimeBudgets,
+    detector_cfg: DetectorConfig,
+) -> Orchestrator {
     let specialists: Vec<Arc<dyn ScamAgent>> = vec![
-        Arc::new(DomainAgent::new(
+        Arc::new(DomainAgent::with_threat_lookup(
             detector_cfg.network_enrichment,
             detector_cfg.cloaking_enabled,
+            threats,
         )),
         Arc::new(ContentAgent::new(Arc::clone(&providers))),
         Arc::new(FormVisualAgent::new(Arc::clone(&providers))),

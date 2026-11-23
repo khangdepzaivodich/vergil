@@ -1,9 +1,11 @@
-use crate::config::{HarnessConfig, ProviderKind};
+use crate::config::{HarnessConfig, LayaTriageConfig, ProviderKind};
 use crate::error::HarnessError;
 use crate::provider::{LlmProvider, LlmRequest, ProviderRegistry};
+use crate::triage::LayaSystemOneClient;
 use shared_contract::{
-    mask_api_key_hint, AgentKind, CliHarnessStatus, OpenAiCompatSettingsView, ProviderKindDto,
-    ProviderSettingsResponse, TestProviderResponse, UpdateProviderSettingsRequest,
+    mask_api_key_hint, AgentKind, CliHarnessStatus, LayaTriageSettingsView,
+    OpenAiCompatSettingsView, ProviderKindDto, ProviderSettingsResponse, TestLayaResponse,
+    TestProviderResponse, UpdateProviderSettingsRequest,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -78,6 +80,27 @@ impl ProviderManager {
     }
 
     #[must_use]
+    pub fn laya_config(&self) -> LayaTriageConfig {
+        match self.inner.read() {
+            Ok(guard) => guard.config.laya_triage.clone(),
+            Err(poisoned) => poisoned.into_inner().config.laya_triage.clone(),
+        }
+    }
+
+    pub async fn test_laya_connection(&self) -> TestLayaResponse {
+        let cfg = self.laya_config();
+        match LayaSystemOneClient::new(cfg) {
+            Ok(client) => client.test_connection().await,
+            Err(err) => TestLayaResponse {
+                ok: false,
+                model: None,
+                latency_ms: 0,
+                message: err.to_string(),
+            },
+        }
+    }
+
+    #[must_use]
     pub fn snapshot(&self) -> ProviderSettingsResponse {
         let cfg = match self.inner.read() {
             Ok(guard) => guard.config.clone(),
@@ -124,6 +147,28 @@ impl ProviderManager {
             }
             if let Some(api_key) = &compat.api_key {
                 next.openai_compat.api_key = api_key.trim().to_owned();
+            }
+        }
+        if let Some(laya) = &patch.laya_triage {
+            if let Some(enabled) = laya.enabled {
+                next.laya_triage.enabled = enabled;
+            }
+            if let Some(base_url) = &laya.base_url {
+                next.laya_triage.base_url = base_url.trim().to_owned();
+            }
+            if let Some(api_key) = &laya.api_key {
+                next.laya_triage.api_key = api_key.trim().to_owned();
+            }
+            if let Some(model) = &laya.model {
+                let trimmed = model.trim();
+                next.laya_triage.model = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_owned())
+                };
+            }
+            if let Some(threshold) = laya.threshold {
+                next.laya_triage.threshold = threshold;
             }
         }
 
@@ -218,6 +263,8 @@ fn build_settings_view(cfg: &HarnessConfig) -> ProviderSettingsResponse {
         },
     ];
 
+    let laya_key_hint = mask_api_key_hint(&cfg.laya_triage.api_key);
+
     ProviderSettingsResponse {
         default_provider: to_provider_dto(cfg.default_provider),
         agent_overrides,
@@ -229,6 +276,14 @@ fn build_settings_view(cfg: &HarnessConfig) -> ProviderSettingsResponse {
             api_key_hint,
         },
         cli_harnesses,
+        laya_triage: LayaTriageSettingsView {
+            enabled: cfg.laya_triage.enabled,
+            base_url: cfg.laya_triage.base_url.clone(),
+            model: cfg.laya_triage.model.clone(),
+            threshold: cfg.laya_triage.threshold,
+            has_api_key: laya_key_hint.is_some(),
+            api_key_hint: laya_key_hint,
+        },
     }
 }
 

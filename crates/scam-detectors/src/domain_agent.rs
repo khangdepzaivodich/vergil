@@ -1,43 +1,62 @@
 use crate::brands_vn::is_official_domain;
 use crate::cloaking::check_cloaking;
 use crate::lookalike::detect_lookalike;
-use agent_harness::{AgentContext, HarnessError, ScamAgent};
+use agent_harness::{AgentContext, HarnessError, NoopThreatLookup, ScamAgent, ThreatLookup};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::Deserialize;
-use shared_contract::{validate_public_http_url, AgentFinding, AgentKind, ScanInput};
+use shared_contract::{
+    validate_public_http_url, AgentFinding, AgentKind, ScanInput, ThreatListKind,
+};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use url::{Host, Url};
 
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_CACHE_ENTRIES: usize = 2048;
-const RDAP_TIMEOUT: Duration = Duration::from_millis(750);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone)]
 struct CachedEnrichment {
     domain_age_days: Option<i64>,
+    tls_invalid: bool,
     fetched_at: Instant,
 }
 
-/// Domain Agent (`US-10`, `US-16`, `US-09`): fast offline lookalike + URL heuristics (< 2ms),
-/// optional SSRF-guarded RDAP domain age lookup with 15-minute TTL cache, and optional cloaking check.
+/// Domain Agent (`US-10`, `US-16`, `US-22`, `US-09`): fast offline lookalike + official brand
+/// verification + community threat lookup (`ThreatLookup`), optional SSRF-guarded RDAP domain age
+/// & live SSL/TLS certificate verification with 15-minute TTL cache, and optional cloaking check.
 pub struct DomainAgent {
     network_enrichment: bool,
     cloaking_enabled: bool,
     http: Option<Client>,
-    rdap_cache: RwLock<HashMap<String, CachedEnrichment>>,
+    threats: Arc<dyn ThreatLookup>,
+    enrichment_cache: RwLock<HashMap<String, CachedEnrichment>>,
 }
 
 impl DomainAgent {
     #[must_use]
     pub fn new(network_enrichment: bool, cloaking_enabled: bool) -> Self {
+        Self::with_threat_lookup(
+            network_enrichment,
+            cloaking_enabled,
+            Arc::new(NoopThreatLookup),
+        )
+    }
+
+    #[must_use]
+    pub fn with_threat_lookup(
+        network_enrichment: bool,
+        cloaking_enabled: bool,
+        threats: Arc<dyn ThreatLookup>,
+    ) -> Self {
         let http = if network_enrichment || cloaking_enabled {
             Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(RDAP_TIMEOUT)
+                .timeout(PROBE_TIMEOUT)
                 .user_agent("VergilAntiScam/0.1")
                 .build()
                 .ok()
@@ -48,7 +67,8 @@ impl DomainAgent {
             network_enrichment,
             cloaking_enabled,
             http,
-            rdap_cache: RwLock::new(HashMap::new()),
+            threats,
+            enrichment_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -97,6 +117,22 @@ impl DomainAgent {
             notes.push("Kết nối chưa mã hóa HTTPS.".to_owned());
         }
 
+        if let Some(community_kind) = self.threats.lookup_host(&host_str).await {
+            match community_kind {
+                ThreatListKind::Blacklist => {
+                    score = score.max(88);
+                    confidence = confidence.max(0.95);
+                    signals.push("COMMUNITY_BLACKLIST_MATCH".to_owned());
+                    notes.push(format!(
+                        "Tên miền {host_str} đã bị cộng đồng Vergil xác nhận lừa đảo."
+                    ));
+                }
+                ThreatListKind::Whitelist => {
+                    signals.push("COMMUNITY_WHITELIST_MATCH".to_owned());
+                }
+            }
+        }
+
         if matches!(parsed.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))) {
             score = score.max(72);
             confidence = confidence.max(0.88);
@@ -123,7 +159,11 @@ impl DomainAgent {
             && deadline_remaining >= Duration::from_millis(500)
             && validate_public_http_url(raw_url, "url").is_ok()
         {
-            if let Some(age_days) = self.lookup_domain_age_days(&host_str).await {
+            let enrichment = self
+                .fetch_domain_enrichment(&host_str, raw_url, parsed.scheme() == "https")
+                .await;
+
+            if let Some(age_days) = enrichment.domain_age_days {
                 if age_days < 30 {
                     score = score.max(70).saturating_add(15).min(100);
                     confidence = confidence.max(0.9);
@@ -132,6 +172,16 @@ impl DomainAgent {
                         "Tên miền mới đăng ký chỉ {age_days} ngày trước (nguy cơ cao lập ra để lừa đảo)."
                     ));
                 }
+            }
+
+            if enrichment.tls_invalid {
+                score = score.max(76);
+                confidence = confidence.max(0.9);
+                signals.push("TLS_CERTIFICATE_INVALID".to_owned());
+                notes.push(
+                    "Chứng chỉ SSL/TLS không hợp lệ, hết hạn hoặc tự ký (không an toàn)."
+                        .to_owned(),
+                );
             }
         }
 
@@ -165,42 +215,86 @@ impl DomainAgent {
         }
     }
 
-    async fn lookup_domain_age_days(&self, host: &str) -> Option<i64> {
+    async fn fetch_domain_enrichment(
+        &self,
+        host: &str,
+        raw_url: &str,
+        check_tls: bool,
+    ) -> CachedEnrichment {
         {
-            let cache = self.rdap_cache.read().await;
+            let cache = self.enrichment_cache.read().await;
             if let Some(entry) = cache.get(host) {
                 if entry.fetched_at.elapsed() < CACHE_TTL {
-                    return entry.domain_age_days;
+                    return entry.clone();
                 }
             }
         }
 
+        let (age_days, tls_invalid) = tokio::join!(
+            self.lookup_rdap_age_days(host),
+            self.probe_tls_invalid(raw_url, check_tls)
+        );
+
+        let entry = CachedEnrichment {
+            domain_age_days: age_days,
+            tls_invalid,
+            fetched_at: Instant::now(),
+        };
+
+        let mut cache = self.enrichment_cache.write().await;
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            cache.retain(|_, v| v.fetched_at.elapsed() < CACHE_TTL);
+        }
+        cache.insert(host.to_owned(), entry.clone());
+        entry
+    }
+
+    async fn lookup_rdap_age_days(&self, host: &str) -> Option<i64> {
         let client = self.http.as_ref()?;
         let rdap_url = format!("https://rdap.org/domain/{host}");
-        let resp = tokio::time::timeout(RDAP_TIMEOUT, client.get(&rdap_url).send())
+        let resp = tokio::time::timeout(PROBE_TIMEOUT, client.get(&rdap_url).send())
             .await
             .ok()?
             .ok()?;
-        let age_days = if resp.status().is_success() {
+        if resp.status().is_success() {
             let payload: RdapDomainResponse = resp.json().await.ok()?;
             extract_registration_age_days(&payload)
         } else {
             None
-        };
-
-        let mut cache = self.rdap_cache.write().await;
-        if cache.len() >= MAX_CACHE_ENTRIES {
-            cache.retain(|_, v| v.fetched_at.elapsed() < CACHE_TTL);
         }
-        cache.insert(
-            host.to_owned(),
-            CachedEnrichment {
-                domain_age_days: age_days,
-                fetched_at: Instant::now(),
-            },
-        );
-        age_days
     }
+
+    async fn probe_tls_invalid(&self, raw_url: &str, check_tls: bool) -> bool {
+        if !check_tls {
+            return false;
+        }
+        let Some(client) = self.http.as_ref() else {
+            return false;
+        };
+        let result = tokio::time::timeout(PROBE_TIMEOUT, client.head(raw_url).send()).await;
+        match result {
+            Ok(Err(err)) => error_indicates_tls_failure(&err),
+            _ => false,
+        }
+    }
+}
+
+fn error_indicates_tls_failure(err: &reqwest::Error) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(source) = current {
+        let msg = source.to_string().to_ascii_lowercase();
+        if msg.contains("certificate")
+            || msg.contains("tls")
+            || msg.contains("ssl")
+            || msg.contains("handshake")
+            || msg.contains("invalid peer")
+            || msg.contains("unknown issuer")
+        {
+            return true;
+        }
+        current = source.source();
+    }
+    false
 }
 
 #[async_trait]

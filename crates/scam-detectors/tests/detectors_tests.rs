@@ -1,34 +1,53 @@
 use agent_harness::{
-    DefaultThresholds, HarnessConfig, HarnessError, OpenAiCompatConfig, ProviderManager,
-    TimeBudgets,
+    DefaultThresholds, HarnessConfig, HarnessError, LayaTriageConfig, NoopThreatLookup,
+    OpenAiCompatConfig, ProviderManager, ThreatLookup, TimeBudgets,
 };
+use async_trait::async_trait;
 use scam_detectors::cloaking::compare_client_and_server_text;
-use scam_detectors::{build_orchestrator, detect_lookalike, is_official_domain, DetectorConfig};
+use scam_detectors::{
+    build_orchestrator, build_orchestrator_with_threats, detect_lookalike, is_official_domain,
+    DetectorConfig, TriageEngine,
+};
 use serde_json::json;
 use shared_contract::{
-    AgentKind, RecommendedAction, RiskLevel, ScanChannel, ScanInput, ScanRequest,
+    AgentKind, RecommendedAction, RiskLevel, ScanChannel, ScanInput, ScanRequest, ThreatListKind,
+    TriageDecision, TriageRequest, TriageSource,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn build_with_base_url(base_url: String) -> Result<agent_harness::Orchestrator, HarnessError> {
+struct MapThreatLookup(HashMap<String, ThreatListKind>);
+
+#[async_trait]
+impl ThreatLookup for MapThreatLookup {
+    async fn lookup_host(&self, host: &str) -> Option<ThreatListKind> {
+        self.0.get(&host.to_ascii_lowercase()).copied()
+    }
+}
+
+fn build_with_base_url(
+    base_url: String,
+    threats: Arc<dyn ThreatLookup>,
+) -> Result<agent_harness::Orchestrator, HarnessError> {
     let cfg = HarnessConfig {
         openai_compat: OpenAiCompatConfig {
             base_url,
             api_key: "test-key".to_owned(),
             model: "test-model".to_owned(),
-            vision_model: None,
+            vision_model: Some("test-vision-model".to_owned()),
             use_json_schema_format: false,
         },
         ..HarnessConfig::default()
     };
     let providers = Arc::new(ProviderManager::new(cfg)?);
-    Ok(build_orchestrator(
+    Ok(build_orchestrator_with_threats(
         providers,
         Arc::new(DefaultThresholds),
+        threats,
         TimeBudgets::default(),
         DetectorConfig {
             network_enrichment: false,
@@ -109,7 +128,7 @@ async fn orchestrator_fails_honestly_when_llm_provider_is_unconfigured() -> Test
 }
 
 #[tokio::test]
-async fn orchestrator_analyzes_url_via_live_llm_and_skips_private_chat_text() -> TestResult {
+async fn orchestrator_analyzes_url_zalo_chat_with_pii_redaction_and_vision_bill() -> TestResult {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
@@ -121,16 +140,16 @@ async fn orchestrator_analyzes_url_via_live_llm_and_skips_private_chat_text() ->
                     "content": json!({
                         "score": 93,
                         "confidence": 0.94,
-                        "signals": ["OTP_REQUEST"],
-                        "summaryVi": "Phát hiện trang giả mạo yêu cầu nhập mã OTP.",
-                        "headlineVi": "Cảnh báo nguy hiểm: Trang giả mạo MoMo",
-                        "explanationVi": "Tên miền momo-vn.com không phải tên miền chính thức của MoMo.",
-                        "reasonsVi": ["Tên miền giả mạo thương hiệu MoMo"],
+                        "signals": ["OTP_CARD_HARVEST", "FAKE_TRANSFER_BILL"],
+                        "summaryVi": "Phát hiện yêu cầu mã OTP hoặc biên lai chuyển khoản giả mạo.",
+                        "headlineVi": "Cảnh báo nguy hiểm: Dấu hiệu lừa đảo chiếm đoạt tài khoản",
+                        "explanationVi": "Nội dung có dấu hiệu thao túng tâm lý yêu cầu OTP/chuyển khoản gấp.",
+                        "reasonsVi": ["Yêu cầu cung cấp mã OTP hoặc thông tin thẻ", "Giao diện/biên lai nghi giả mạo"],
                         "verifyQuestions": [{
-                            "questionVi": "Người gửi có đang thúc giục bạn nhập OTP gấp không?",
-                            "safeAnswerHintVi": "MoMo không bao giờ yêu cầu OTP qua link lạ."
+                            "questionVi": "Người gửi có đang thúc giục bạn đọc mã OTP hoặc chuyển tiền gấp không?",
+                            "safeAnswerHintVi": "Ngân hàng và ví điện tử không bao giờ yêu cầu mã OTP qua tin nhắn hay link lạ."
                         }],
-                        "shareableSummaryVi": "[Vergil] Cảnh báo nguy hiểm cho momo-vn.com."
+                        "shareableSummaryVi": "[Vergil] Cảnh báo nguy hiểm: có dấu hiệu lừa đảo OTP/giả mạo."
                     }).to_string()
                 }
             }]
@@ -138,46 +157,225 @@ async fn orchestrator_analyzes_url_via_live_llm_and_skips_private_chat_text() ->
         .mount(&server)
         .await;
 
-    let orchestrator = build_with_base_url(format!("{}/v1", server.uri()))?;
+    let orchestrator =
+        build_with_base_url(format!("{}/v1", server.uri()), Arc::new(NoopThreatLookup))?;
 
-    let req = ScanRequest {
+    // 1. URL scan (US-10, US-11, US-16, US-19)
+    let url_req = ScanRequest {
         client_id: None,
         channel: ScanChannel::WebUrl,
         input: ScanInput::Url {
             url: "https://momo-vn.com/qua".to_owned(),
             page_title: Some("Nhận thưởng MoMo".to_owned()),
-            html_snippet: None,
-            extracted_text: Some("Nhập OTP ngay".to_owned()),
+            html_snippet: Some("<form><input name='otp' /></form>".to_owned()),
+            extracted_text: Some("Nhập OTP ngay để nhận quà".to_owned()),
             screenshot_base64: None,
             active_remote_tools: Vec::new(),
         },
         client_latency_ms: None,
     };
-    let report = orchestrator.analyze(&req).await?;
+    let report = orchestrator.analyze(&url_req).await?;
     assert_eq!(report.risk_level, RiskLevel::Critical);
     assert_eq!(report.recommended_action, RecommendedAction::OverlayBlock);
     assert_eq!(report.verify_questions.len(), 1);
 
-    // Privacy check: ScanInput::Chat skips private chat text in ContentAgent
+    // 2. Zalo/WhatsApp chat + screenshot bill scan (US-11, US-12, US-17, US-18)
     let chat_req = ScanRequest {
         client_id: None,
-        channel: ScanChannel::ChatText,
+        channel: ScanChannel::ChatImage,
         input: ScanInput::Chat {
-            text: Some("Đoạn chat riêng tư tuyệt đối không gửi LLM".to_owned()),
+            text: Some(
+                "Anh chuyển khoản gấp giúp em và đọc mã OTP 482910 hoặc cài file vneid.apk ngay"
+                    .to_owned(),
+            ),
             extracted_urls: Vec::new(),
-            image_base64: None,
-            source_app: Some("Zalo PC".to_owned()),
+            image_base64: Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".to_owned()),
+            source_app: Some("Zalo".to_owned()),
         },
         client_latency_ms: None,
     };
     let chat_report = orchestrator.analyze(&chat_req).await?;
+    assert_eq!(chat_report.risk_level, RiskLevel::Critical);
     let content_finding = chat_report
         .agent_findings
         .iter()
         .find(|f| f.agent == AgentKind::ContentChat);
-    assert!(content_finding.is_some_and(|f| {
-        f.score == 0 && f.signals.iter().any(|s| s == "CHAT_TEXT_SKIPPED_PRIVACY")
-    }));
+    assert!(content_finding.is_some_and(|f| f.score >= 90));
+    let visual_finding = chat_report
+        .agent_findings
+        .iter()
+        .find(|f| f.agent == AgentKind::FormVisual);
+    assert!(visual_finding.is_some_and(|f| f.score >= 90));
+
+    // Verify raw 6-digit OTP never left the backend unredacted.
+    let received = server.received_requests().await.unwrap_or_default();
+    for req in &received {
+        let body = String::from_utf8_lossy(&req.body);
+        assert!(
+            !body.contains("482910"),
+            "raw OTP digits must be redacted before LLM call"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn community_blacklist_and_official_whitelist_integrate_into_fusion() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "test-model",
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "score": 15,
+                        "confidence": 0.8,
+                        "signals": [],
+                        "summaryVi": "Phân tích nội dung.",
+                        "headlineVi": "Cảnh báo tên miền thuộc danh sách đen cộng đồng",
+                        "explanationVi": "Tên miền đã được cộng đồng Vergil xác nhận có dấu hiệu lừa đảo.",
+                        "reasonsVi": ["Khớp danh sách cảnh báo cộng đồng Vergil"],
+                        "verifyQuestions": [{
+                            "questionVi": "Bạn có nhận đường dẫn này từ nguồn lạ không?",
+                            "safeAnswerHintVi": "Không nhập mật khẩu hay OTP trên trang bị cộng đồng cảnh báo."
+                        }],
+                        "shareableSummaryVi": "[Vergil] Cảnh báo tên miền trong danh sách đen cộng đồng."
+                    }).to_string()
+                }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let mut map = HashMap::new();
+    map.insert(
+        "scam-community.example".to_owned(),
+        ThreatListKind::Blacklist,
+    );
+    let orchestrator = build_with_base_url(
+        format!("{}/v1", server.uri()),
+        Arc::new(MapThreatLookup(map)),
+    )?;
+
+    let blacklisted = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://scam-community.example/login".to_owned(),
+            page_title: None,
+            html_snippet: None,
+            extracted_text: None,
+            screenshot_base64: None,
+            active_remote_tools: Vec::new(),
+        },
+        client_latency_ms: None,
+    };
+    let report = orchestrator.analyze(&blacklisted).await?;
+    assert_eq!(report.risk_level, RiskLevel::Critical);
+    assert!(report.risk_score >= 85);
+    Ok(())
+}
+
+#[tokio::test]
+async fn triage_engine_filters_routine_sites_and_routes_ambiguous_tabs_to_laya() -> TestResult {
+    let laya_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(body_string_contains("blog.rust-notes.dev"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "laya-v1",
+            "answers": {
+                "needs_scam_scan": { "type": "noul", "noul": 0.08 },
+                "site_category": { "type": "choice", "choice": "benign_routine", "confidence": 0.94 }
+            }
+        })))
+        .mount(&laya_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(body_string_contains("claim-bonus-now.org"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "laya-v1",
+            "answers": {
+                "needs_scam_scan": { "type": "noul", "noul": 0.91 },
+                "site_category": { "type": "choice", "choice": "suspicious_unknown", "confidence": 0.92 }
+            }
+        })))
+        .mount(&laya_server)
+        .await;
+
+    let cfg = HarnessConfig {
+        laya_triage: LayaTriageConfig {
+            enabled: true,
+            base_url: laya_server.uri(),
+            model: Some("laya-v1".to_owned()),
+            threshold: 0.45,
+            ..LayaTriageConfig::default()
+        },
+        ..HarnessConfig::default()
+    };
+    let providers = Arc::new(ProviderManager::new(cfg)?);
+    let engine = TriageEngine::new(providers, Arc::new(NoopThreatLookup));
+
+    let internal = engine
+        .evaluate(&TriageRequest {
+            url: "chrome://settings".to_owned(),
+            window_title: Some("Settings".to_owned()),
+            browser_name: Some("Google Chrome".to_owned()),
+            page_excerpt: None,
+        })
+        .await?;
+    assert!(!internal.should_scan);
+    assert_eq!(internal.decision, TriageDecision::SkipInternal);
+
+    let trusted = engine
+        .evaluate(&TriageRequest {
+            url: "https://vietcombank.com.vn/".to_owned(),
+            window_title: Some("Vietcombank".to_owned()),
+            browser_name: Some("Microsoft Edge".to_owned()),
+            page_excerpt: None,
+        })
+        .await?;
+    assert!(!trusted.should_scan);
+    assert_eq!(trusted.decision, TriageDecision::SkipOfficialWhitelist);
+
+    let lookalike = engine
+        .evaluate(&TriageRequest {
+            url: "https://momo-vn.com/qua".to_owned(),
+            window_title: Some("Nhận thưởng".to_owned()),
+            browser_name: Some("Google Chrome".to_owned()),
+            page_excerpt: None,
+        })
+        .await?;
+    assert!(lookalike.should_scan);
+    assert_eq!(lookalike.decision, TriageDecision::ScanLookalike);
+
+    let benign_laya = engine
+        .evaluate(&TriageRequest {
+            url: "https://blog.rust-notes.dev/async".to_owned(),
+            window_title: Some("Async Rust Notes".to_owned()),
+            browser_name: Some("Google Chrome".to_owned()),
+            page_excerpt: None,
+        })
+        .await?;
+    assert!(!benign_laya.should_scan);
+    assert_eq!(benign_laya.decision, TriageDecision::SkipLayaBenign);
+    assert_eq!(benign_laya.source, TriageSource::LayaSystemOne);
+
+    let suspicious_laya = engine
+        .evaluate(&TriageRequest {
+            url: "https://claim-bonus-now.org/otp".to_owned(),
+            window_title: Some("Nhận thưởng tài khoản".to_owned()),
+            browser_name: Some("Cốc Cốc".to_owned()),
+            page_excerpt: None,
+        })
+        .await?;
+    assert!(suspicious_laya.should_scan);
+    assert_eq!(suspicious_laya.decision, TriageDecision::ScanLayaSuspicious);
+    assert_eq!(suspicious_laya.source, TriageSource::LayaSystemOne);
     Ok(())
 }
 

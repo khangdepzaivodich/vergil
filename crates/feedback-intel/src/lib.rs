@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! PostgreSQL persistence + in-memory dev fallback for scan history (`US-07`),
-//! atomic idempotent feedback ingestion (`US-08`, `US-22`), bounded adaptive threshold
-//! tuning (`ThresholdProvider`), and anti-poisoning community threat sync (`US-24`).
+//! PostgreSQL persistence for scan history (`US-07`), atomic idempotent feedback
+//! ingestion (`US-08`, `US-22`), persisted adaptive threshold tuning (`ThresholdProvider`),
+//! and anti-poisoning community threat sync & lookup (`ThreatLookup`, `US-24`).
 
 pub mod error;
 pub mod store;

@@ -1,10 +1,10 @@
 use crate::config::ServerConfig;
 use crate::metrics::init_prometheus_handle;
 use crate::rate_limit::RateLimiter;
-use agent_harness::{HarnessConfig, HarnessError, Orchestrator, ProviderManager};
+use agent_harness::{HarnessConfig, HarnessError, Orchestrator, ProviderManager, ThreatLookup};
 use feedback_intel::IntelStore;
 use metrics_exporter_prometheus::PrometheusHandle;
-use scam_detectors::{build_orchestrator, DetectorConfig};
+use scam_detectors::{build_orchestrator_with_threats, DetectorConfig, TriageEngine};
 use shared_contract::DbStatus;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -59,6 +59,7 @@ pub struct AppState {
     pub providers: Arc<ProviderManager>,
     pub intel_store: Arc<IntelStore>,
     pub orchestrator: Arc<Orchestrator>,
+    pub triage_engine: Arc<TriageEngine>,
     pub started_at: Instant,
 }
 
@@ -88,12 +89,15 @@ impl AppState {
         let budgets = harness_cfg.budgets;
         let providers = Arc::new(ProviderManager::new(harness_cfg)?);
         let intel_store = Arc::new(IntelStore::new(db_pool.clone()));
-        let orchestrator = Arc::new(build_orchestrator(
+        let threats: Arc<dyn ThreatLookup> = Arc::clone(&intel_store) as Arc<dyn ThreatLookup>;
+        let orchestrator = Arc::new(build_orchestrator_with_threats(
             Arc::clone(&providers),
             intel_store.threshold_provider(),
+            Arc::clone(&threats),
             budgets,
             detector_cfg,
         ));
+        let triage_engine = Arc::new(TriageEngine::new(Arc::clone(&providers), threats));
 
         Ok(Self {
             config: Arc::new(config),
@@ -103,6 +107,7 @@ impl AppState {
             providers,
             intel_store,
             orchestrator,
+            triage_engine,
             started_at: Instant::now(),
         })
     }

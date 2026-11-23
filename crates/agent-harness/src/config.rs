@@ -124,12 +124,56 @@ impl Default for RetryPolicy {
     }
 }
 
+#[derive(Clone)]
+pub struct LayaTriageConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: Option<String>,
+    pub threshold: f64,
+    pub timeout: Duration,
+}
+
+impl fmt::Debug for LayaTriageConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LayaTriageConfig")
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("threshold", &self.threshold)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl Default for LayaTriageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: None,
+            threshold: 0.45,
+            timeout: Duration::from_millis(900),
+        }
+    }
+}
+
+impl LayaTriageConfig {
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        self.enabled && !self.base_url.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HarnessConfig {
     pub default_provider: ProviderKind,
     pub agent_provider_overrides: HashMap<AgentKind, ProviderKind>,
     pub openai_compat: OpenAiCompatConfig,
     pub cli_harness: CliHarnessConfig,
+    pub laya_triage: LayaTriageConfig,
     pub budgets: TimeBudgets,
     pub retry: RetryPolicy,
     pub max_concurrent_llm_calls: usize,
@@ -150,6 +194,7 @@ impl Default for HarnessConfig {
                 use_json_schema_format: false,
             },
             cli_harness: CliHarnessConfig::default(),
+            laya_triage: LayaTriageConfig::default(),
             budgets: TimeBudgets::default(),
             retry: RetryPolicy::default(),
             max_concurrent_llm_calls: 12,
@@ -195,6 +240,20 @@ impl HarnessConfig {
             cfg.cli_harness.antigravity_bin = bin;
         }
 
+        cfg.laya_triage.base_url = env_non_empty("LAYA_BASE_URL").unwrap_or_default();
+        cfg.laya_triage.api_key = env_non_empty("LAYA_API_KEY").unwrap_or_default();
+        cfg.laya_triage.model = env_non_empty("LAYA_MODEL");
+        cfg.laya_triage.enabled = match env_non_empty("LAYA_TRIAGE_ENABLED") {
+            Some(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+            None => !cfg.laya_triage.base_url.is_empty(),
+        };
+        if let Some(raw_threshold) = env_non_empty("LAYA_SCAN_THRESHOLD") {
+            cfg.laya_triage.threshold = raw_threshold.parse::<f64>().map_err(|err| {
+                HarnessError::Config(format!("invalid LAYA_SCAN_THRESHOLD: {err}"))
+            })?;
+        }
+        cfg.laya_triage.timeout = Duration::from_millis(parse_env_u64("LAYA_TIMEOUT_MS", 900)?);
+
         cfg.budgets.specialist_timeout =
             Duration::from_millis(parse_env_u64("HARNESS_SPECIALIST_TIMEOUT_MS", 2200)?);
         cfg.budgets.explainer_timeout =
@@ -227,6 +286,13 @@ impl HarnessConfig {
         if self.budgets.total_pipeline_budget > Duration::from_millis(4000) {
             return Err(HarnessError::Config(
                 "total_pipeline_budget must not exceed 4000ms SLA".to_owned(),
+            ));
+        }
+        if !self.laya_triage.threshold.is_finite()
+            || !(0.05..=0.95).contains(&self.laya_triage.threshold)
+        {
+            return Err(HarnessError::Config(
+                "laya_triage.threshold must be between 0.05 and 0.95".to_owned(),
             ));
         }
         Ok(())

@@ -505,6 +505,7 @@ name = "feedback-intel"
 version = "0.1.0"
 dependencies = [
  "agent-harness",
+ "async-trait",
  "chrono",
  "hex",
  "serde_json",

@@ -14,10 +14,12 @@ pub mod fusion;
 pub mod guardrails;
 pub mod orchestrator;
 pub mod provider;
+pub mod triage;
 
 pub use agent::{AgentContext, ExplainerAgent, ExplainerInput, ExplainerOutput, ScamAgent};
 pub use config::{
-    CliHarnessConfig, HarnessConfig, OpenAiCompatConfig, ProviderKind, RetryPolicy, TimeBudgets,
+    CliHarnessConfig, HarnessConfig, LayaTriageConfig, OpenAiCompatConfig, ProviderKind,
+    RetryPolicy, TimeBudgets,
 };
 pub use error::HarnessError;
 pub use fusion::{
@@ -32,4 +34,7 @@ pub use provider::{
     from_provider_dto, is_binary_available, to_provider_dto, CliHarnessKind, CliHarnessProvider,
     LlmImage, LlmJsonResponse, LlmProvider, LlmRequest, OpenAiCompatibleProvider, ProviderManager,
     ProviderRegistry,
+};
+pub use triage::{
+    LayaSystemOneClient, LayaTriageInput, LayaTriageVerdict, NoopThreatLookup, ThreatLookup,
 };

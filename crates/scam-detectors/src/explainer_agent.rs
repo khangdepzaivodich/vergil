@@ -68,6 +68,12 @@ impl ExplainerAgent for LlmExplainerAgent {
         let resp = provider.complete_json(&req).await?;
         let parsed: LlmExplainerPayload = parse_typed_json(&resp.raw_text)?;
 
+        if parsed.headline_vi.trim().is_empty() || parsed.explanation_vi.trim().is_empty() {
+            return Err(HarnessError::SchemaViolation(
+                "Explainer response must include non-empty headlineVi and explanationVi".to_owned(),
+            ));
+        }
+
         Ok(ExplainerOutput {
             headline_vi: parsed.headline_vi,
             explanation_vi: parsed.explanation_vi,

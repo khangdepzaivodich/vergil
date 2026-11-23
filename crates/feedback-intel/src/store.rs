@@ -1,6 +1,7 @@
 use crate::error::IntelError;
 use crate::threshold_tuner::{compute_adjusted_thresholds, AdaptiveThresholdProvider};
-use agent_harness::ThresholdProvider;
+use agent_harness::{RiskThresholds, ThreatLookup, ThresholdProvider};
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use shared_contract::{
@@ -9,11 +10,15 @@ use shared_contract::{
     ThreatEntry, ThreatIndicatorType, ThreatListKind, ThreatSyncQuery, VerifyQuestion,
 };
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 
 const COMMUNITY_QUORUM_MIN_CLIENTS: usize = 3;
+const THREAT_CACHE_TTL: Duration = Duration::from_secs(30);
 
 const PROTECTED_OFFICIAL_DOMAINS: &[&str] = &[
     "momo.vn",
@@ -44,12 +49,19 @@ pub struct SubmissionOutcome {
     pub replayed: bool,
 }
 
+#[derive(Debug, Default)]
+struct ThreatCache {
+    fetched_at: Option<Instant>,
+    domains: HashMap<String, ThreatListKind>,
+}
+
 /// PostgreSQL-backed intelligence & history store (`sqlx`).
 /// Never fakes persistence in memory: returns `IntelError::DatabaseNotConfigured`
 /// when PostgreSQL is unavailable.
 pub struct IntelStore {
     db: Option<PgPool>,
     thresholds: Arc<AdaptiveThresholdProvider>,
+    threat_cache: RwLock<ThreatCache>,
 }
 
 impl IntelStore {
@@ -58,12 +70,93 @@ impl IntelStore {
         Self {
             db,
             thresholds: Arc::new(AdaptiveThresholdProvider::new()),
+            threat_cache: RwLock::new(ThreatCache::default()),
         }
     }
 
     #[must_use]
     pub fn threshold_provider(&self) -> Arc<dyn ThresholdProvider> {
         Arc::clone(&self.thresholds) as Arc<dyn ThresholdProvider>
+    }
+
+    /// Loads persisted `channel_thresholds` and active domain threats from PostgreSQL on startup.
+    pub async fn hydrate_from_db(&self) {
+        let Some(pool) = &self.db else {
+            return;
+        };
+        if let Ok(rows) = sqlx::query(
+            "SELECT channel, medium_threshold, high_threshold, critical_threshold
+             FROM channel_thresholds",
+        )
+        .fetch_all(pool)
+        .await
+        {
+            for row in rows {
+                let Ok(channel_str) = row.try_get::<String, _>("channel") else {
+                    continue;
+                };
+                let Ok(channel) = parse_channel(&channel_str) else {
+                    continue;
+                };
+                let medium = u8::try_from(row.try_get::<i16, _>("medium_threshold").unwrap_or(35))
+                    .unwrap_or(35);
+                let high = u8::try_from(row.try_get::<i16, _>("high_threshold").unwrap_or(65))
+                    .unwrap_or(65);
+                let critical =
+                    u8::try_from(row.try_get::<i16, _>("critical_threshold").unwrap_or(85))
+                        .unwrap_or(85);
+                self.thresholds.update_channel(
+                    channel,
+                    RiskThresholds {
+                        medium,
+                        high,
+                        critical,
+                    },
+                );
+            }
+        }
+        self.refresh_threat_cache(pool).await;
+    }
+
+    async fn refresh_threat_cache(&self, pool: &PgPool) {
+        if let Ok(rows) = sqlx::query(
+            "SELECT list_kind, indicator_value
+             FROM threats
+             WHERE is_active = TRUE AND indicator_type = 'DOMAIN'",
+        )
+        .fetch_all(pool)
+        .await
+        {
+            let mut next = HashMap::with_capacity(rows.len());
+            for row in rows {
+                let Ok(kind_str) = row.try_get::<String, _>("list_kind") else {
+                    continue;
+                };
+                let Ok(val) = row.try_get::<String, _>("indicator_value") else {
+                    continue;
+                };
+                let kind = match kind_str.as_str() {
+                    "BLACKLIST" => ThreatListKind::Blacklist,
+                    "WHITELIST" => ThreatListKind::Whitelist,
+                    _ => continue,
+                };
+                let normalized = val.trim().trim_end_matches('.').to_ascii_lowercase();
+                if normalized.is_empty() {
+                    continue;
+                }
+                // Blacklist takes precedence if both entries ever exist.
+                next.entry(normalized)
+                    .and_modify(|existing| {
+                        if kind == ThreatListKind::Blacklist {
+                            *existing = ThreatListKind::Blacklist;
+                        }
+                    })
+                    .or_insert(kind);
+            }
+            let mut guard = self.threat_cache.write().await;
+            guard.domains = next;
+            guard.fetched_at = Some(Instant::now());
+        }
     }
 
     fn require_pool(&self) -> Result<&PgPool, IntelError> {
@@ -301,8 +394,27 @@ impl IntelStore {
         {
             let tp = u64::try_from(row.try_get::<i64, _>("tp").unwrap_or(0).max(0)).unwrap_or(0);
             let fp = u64::try_from(row.try_get::<i64, _>("fp").unwrap_or(0).max(0)).unwrap_or(0);
-            self.thresholds
-                .update_channel(scan.channel, compute_adjusted_thresholds(tp, fp));
+            let adjusted = compute_adjusted_thresholds(tp, fp).clamped();
+            self.thresholds.update_channel(scan.channel, adjusted);
+            let sample_count = i32::try_from(tp.saturating_add(fp)).unwrap_or(i32::MAX);
+            let _ = sqlx::query(
+                "INSERT INTO channel_thresholds (
+                    channel, medium_threshold, high_threshold, critical_threshold, sample_count, updated_at
+                 ) VALUES ($1,$2,$3,$4,$5,NOW())
+                 ON CONFLICT (channel) DO UPDATE SET
+                    medium_threshold = EXCLUDED.medium_threshold,
+                    high_threshold = EXCLUDED.high_threshold,
+                    critical_threshold = EXCLUDED.critical_threshold,
+                    sample_count = EXCLUDED.sample_count,
+                    updated_at = NOW()",
+            )
+            .bind(channel_str)
+            .bind(i16::from(adjusted.medium))
+            .bind(i16::from(adjusted.high))
+            .bind(i16::from(adjusted.critical))
+            .bind(sample_count)
+            .execute(pool)
+            .await;
         }
 
         if let Some(host) = extract_host_from_preview(&scan.target_preview) {
@@ -345,6 +457,7 @@ impl IntelStore {
                     .bind("Tổng hợp từ phản hồi đồng thuận của cộng đồng Vergil.")
                     .execute(pool)
                     .await;
+                    self.refresh_threat_cache(pool).await;
                 }
             }
         }
@@ -397,6 +510,41 @@ impl IntelStore {
             data,
             pagination: PaginationMeta::from_totals(page, page_size, total_u64),
         })
+    }
+}
+
+#[async_trait]
+impl ThreatLookup for IntelStore {
+    async fn lookup_host(&self, host: &str) -> Option<ThreatListKind> {
+        let pool = self.db.as_ref()?;
+        let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if normalized.is_empty() {
+            return None;
+        }
+
+        let needs_refresh = {
+            let guard = self.threat_cache.read().await;
+            guard
+                .fetched_at
+                .is_none_or(|ts| ts.elapsed() >= THREAT_CACHE_TTL)
+        };
+        if needs_refresh {
+            self.refresh_threat_cache(pool).await;
+        }
+
+        let guard = self.threat_cache.read().await;
+        if let Some(&kind) = guard.domains.get(&normalized) {
+            return Some(kind);
+        }
+        // Check parent domain suffixes (e.g. sub.evil.xyz matches evil.xyz).
+        let mut rest = normalized.as_str();
+        while let Some((_, parent)) = rest.split_once('.') {
+            if let Some(&kind) = guard.domains.get(parent) {
+                return Some(kind);
+            }
+            rest = parent;
+        }
+        None
     }
 }
 

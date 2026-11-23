@@ -7,7 +7,8 @@ use scam_detectors::DetectorConfig;
 use serde_json::json;
 use shared_contract::{
     ApiError, ApiErrorCode, DbStatus, HealthResponse, LivenessResponse, ProviderKindDto,
-    ProviderSettingsResponse, RecommendedAction, RiskLevel, ScanReport, TestProviderResponse,
+    ProviderSettingsResponse, RecommendedAction, RiskLevel, ScanReport, TestLayaResponse,
+    TestProviderResponse, TriageDecision, TriageResponse, TriageSource,
 };
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -410,6 +411,98 @@ fn config_rejects_wildcard_cors_and_missing_api_key() {
         ..ServerConfig::default()
     };
     assert!(missing_key.validate().is_err());
+}
+
+#[tokio::test]
+async fn triage_endpoint_filters_benign_sites_and_integrates_laya_system_one() -> TestResult {
+    let laya_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "laya-local",
+            "answers": {
+                "needs_scam_scan": { "type": "noul", "noul": 0.12 },
+                "site_category": { "type": "choice", "choice": "benign_routine", "confidence": 0.91 }
+            }
+        })))
+        .mount(&laya_server)
+        .await;
+
+    let app = test_app(ServerConfig::default())?;
+
+    let skip_github = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/triage")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"url":"https://github.com/rust-lang/rust","windowTitle":"GitHub"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(skip_github.status(), StatusCode::OK);
+    let github_triage: TriageResponse = read_json(skip_github.into_body()).await?;
+    assert!(!github_triage.should_scan);
+    assert_eq!(
+        github_triage.decision,
+        TriageDecision::SkipOfficialWhitelist
+    );
+
+    let update_laya = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/providers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "layaTriage": {
+                            "enabled": true,
+                            "baseUrl": laya_server.uri(),
+                            "model": "laya-local",
+                            "threshold": 0.45
+                        }
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(update_laya.status(), StatusCode::OK);
+
+    let test_laya = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/triage/test")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(test_laya.status(), StatusCode::OK);
+    let test_res: TestLayaResponse = read_json(test_laya.into_body()).await?;
+    assert!(test_res.ok);
+    assert_eq!(test_res.model.as_deref(), Some("laya-local"));
+
+    let laya_triage_res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/triage")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"url":"https://unfamiliar-docs.example/guide","windowTitle":"Guide"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(laya_triage_res.status(), StatusCode::OK);
+    let laya_triage: TriageResponse = read_json(laya_triage_res.into_body()).await?;
+    assert!(!laya_triage.should_scan);
+    assert_eq!(laya_triage.decision, TriageDecision::SkipLayaBenign);
+    assert_eq!(laya_triage.source, TriageSource::LayaSystemOne);
+    Ok(())
 }
 
 #[tokio::test]

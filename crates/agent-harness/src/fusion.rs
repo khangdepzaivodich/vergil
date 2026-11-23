@@ -82,6 +82,9 @@ impl RiskFusionPolicy {
         let mut base_score = compute_weighted_ai_score(findings);
 
         let has_official_domain = has_signal(&signals, "OFFICIAL_VERIFIED_DOMAIN");
+        let has_community_whitelist = has_signal(&signals, "COMMUNITY_WHITELIST_MATCH");
+        let has_community_blacklist = has_signal(&signals, "COMMUNITY_BLACKLIST_MATCH");
+        let has_tls_invalid = has_signal(&signals, "TLS_CERTIFICATE_INVALID");
         let has_lookalike = has_signal_prefix(&signals, "LOOKALIKE_");
         let has_otp_or_card = has_signal_prefix(&signals, "OTP_")
             || has_signal_prefix(&signals, "CARD_")
@@ -101,14 +104,33 @@ impl RiskFusionPolicy {
             );
         let has_malicious_app = has_signal(&signals, "MALICIOUS_APP_INSTALL");
 
-        let has_hard_contradiction =
-            has_lookalike || has_double_ext || has_remote_combo || has_malicious_app;
+        let has_hard_contradiction = has_lookalike
+            || has_community_blacklist
+            || has_tls_invalid
+            || has_double_ext
+            || has_remote_combo
+            || has_malicious_app;
 
         if has_official_domain && !has_hard_contradiction && !has_otp_or_card {
             base_score = base_score.min(20);
             applied_rules.push("RULE_OFFICIAL_DOMAIN_WHITELIST_CAP".to_owned());
+        } else if has_community_whitelist && !has_hard_contradiction && !has_otp_or_card {
+            base_score = base_score.min(25);
+            applied_rules.push("RULE_COMMUNITY_WHITELIST_CAP".to_owned());
         }
 
+        if has_community_blacklist && base_score < 85 {
+            base_score = 85;
+            applied_rules.push("RULE_COMMUNITY_BLACKLIST_FLOOR_85".to_owned());
+        }
+        if has_malicious_app && base_score < 85 {
+            base_score = 85;
+            applied_rules.push("RULE_MALICIOUS_APP_FLOOR_85".to_owned());
+        }
+        if has_tls_invalid && has_otp_or_card && base_score < 88 {
+            base_score = 88;
+            applied_rules.push("RULE_TLS_INVALID_OTP_FLOOR_88".to_owned());
+        }
         if has_double_ext && base_score < 90 {
             base_score = 90;
             applied_rules.push("RULE_DOUBLE_EXTENSION_FLOOR_90".to_owned());
