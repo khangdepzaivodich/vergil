@@ -43,8 +43,8 @@ shared-contract
 ## Chỉ mục Spec theo Module
 
 - [SPEC-shared-contract.md](./SPEC-shared-contract.md) — Status: `implemented`
-- `SPEC-agent-harness.md` — Status: `pending`
-- `SPEC-scam-detectors.md` — Status: `pending`
-- `SPEC-feedback-intel.md` — Status: `pending`
-- `SPEC-desktop-watcher.md` — Status: `pending` (Kỳ / đồng bộ sau khi chốt khung)
-- `SPEC-ui-web-demo.md` — Status: `pending` (Chương / đồng bộ sau khi chốt khung)
+- [SPEC-agent-harness.md](./SPEC-agent-harness.md) — Status: `draft` (Khang — chờ duyệt)
+- [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `draft` (Khang — chờ duyệt)
+- [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `draft` (Khang — chờ duyệt)
+- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `draft` (Kỳ — chờ duyệt)
+- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `draft` (Chương — chờ duyệt)

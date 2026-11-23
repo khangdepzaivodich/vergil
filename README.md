@@ -66,9 +66,14 @@ cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 pnpm run dev:desktop
 ```
 
-## Tài liệu kỹ thuật
+## Tài liệu kỹ thuật & Specs theo thành viên
 
-- [Capability Map](spec/capability-map.md)
-- [Spec: shared-contract (V1)](spec/SPEC-shared-contract.md)
+- [Capability Map (Tổng thể 6 module)](spec/capability-map.md)
+- [Spec: shared-contract (V1 — Implemented)](spec/SPEC-shared-contract.md)
+- [Spec: agent-harness (Khang — Draft)](spec/SPEC-agent-harness.md)
+- [Spec: scam-detectors (Khang — Draft)](spec/SPEC-scam-detectors.md)
+- [Spec: feedback-intel (Khang — Draft)](spec/SPEC-feedback-intel.md)
+- [Spec: desktop-watcher (Kỳ — Draft)](spec/SPEC-desktop-watcher.md)
+- [Spec: ui-web-demo (Chương — Draft)](spec/SPEC-ui-web-demo.md)
 - [Runbook: High Error Rate](docs/runbooks/high-error-rate.md)
 - [Runbook: DB Readiness Failed](docs/runbooks/db-readiness-failed.md)
