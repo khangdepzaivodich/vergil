@@ -7,14 +7,16 @@ use crate::state::AppState;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, StatusCode};
-use axum::middleware::from_fn;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use feedback_intel::IntelError;
 use shared_contract::{
-    ApiErrorCode, DbStatus, FeedbackRequest, FieldViolation, HealthResponse, LivenessResponse,
-    ReadinessResponse, ScanHistoryQuery, ScanRequest, ThreatSyncQuery, SCHEMA_VERSION,
+    ApiErrorCode, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation, HealthResponse,
+    LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
+    ScanHistoryQuery, ScanReport, ScanRequest, TestProviderRequest, TestProviderResponse,
+    ThreatEntry, ThreatSyncQuery, UpdateProviderSettingsRequest, SCHEMA_VERSION,
 };
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
@@ -37,6 +39,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/scans/{id}", get(get_scan))
         .route("/api/v1/feedback", post(submit_feedback))
         .route("/api/v1/threats", get(list_threats))
+        .route(
+            "/api/v1/providers",
+            get(get_provider_settings).put(update_provider_settings),
+        )
+        .route("/api/v1/providers/test", post(test_provider_connection))
         .fallback(not_found_handler)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(TimeoutLayer::with_status_code(
@@ -58,7 +65,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
 
     CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
         .allow_headers([
             CONTENT_TYPE,
             HeaderName::from_static(HEADER_REQUEST_ID),
@@ -107,7 +114,7 @@ async fn health_summary(State(state): State<AppState>) -> Json<HealthResponse> {
         service: "vergil-backend".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         db_status,
-        active_llm_backend: state.config.active_llm_backend.clone(),
+        active_llm_backend: state.providers.active_backend_label(),
         uptime_seconds: state.started_at.elapsed().as_secs(),
     })
 }
@@ -134,46 +141,76 @@ async fn prometheus_metrics(
 }
 
 async fn create_scan(
+    State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     ValidatedJson(payload): ValidatedJson<ScanRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Json<ScanReport>, AppError> {
     payload
         .validate()
         .map_err(|details| AppError::validation(ctx.request_id, details))?;
-    Err(AppError::not_implemented(
-        ctx.request_id,
-        "POST /api/v1/scans (scam-detectors)",
-    ))
+
+    let report = state.orchestrator.analyze(&payload).await;
+    if let Err(err) = state
+        .intel_store
+        .save_scan(&report, payload.client_id)
+        .await
+    {
+        tracing::warn!(
+            event = "scan_persist_failed",
+            request_id = %ctx.request_id,
+            error = %err,
+            "failed to persist scan report; returning analysis result anyway"
+        );
+    }
+    Ok(Json(report))
 }
 
 async fn list_scans(
+    State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     ValidatedQuery(query): ValidatedQuery<ScanHistoryQuery>,
-) -> Result<StatusCode, AppError> {
-    query
+) -> Result<Json<PaginatedResult<ScanReport>>, AppError> {
+    let (page, page_size) = query
         .validate()
         .map_err(|details| AppError::validation(ctx.request_id, details))?;
-    Err(AppError::not_implemented(
-        ctx.request_id,
-        "GET /api/v1/scans (feedback-intel)",
-    ))
+
+    let result = state
+        .intel_store
+        .list_scans(&query, page, page_size)
+        .await
+        .map_err(|err| map_intel_error(err, ctx.request_id))?;
+
+    Ok(Json(result))
 }
 
 async fn get_scan(
+    State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
-    Path(_scan_id): Path<Uuid>,
-) -> Result<StatusCode, AppError> {
-    Err(AppError::not_implemented(
-        ctx.request_id,
-        "GET /api/v1/scans/{id} (feedback-intel)",
-    ))
+    Path(scan_id): Path<Uuid>,
+) -> Result<Json<ScanReport>, AppError> {
+    let maybe = state
+        .intel_store
+        .get_scan(scan_id)
+        .await
+        .map_err(|err| map_intel_error(err, ctx.request_id))?;
+
+    match maybe {
+        Some(report) => Ok(Json(report)),
+        None => Err(AppError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Scan report not found",
+            ctx.request_id,
+        )),
+    }
 }
 
 async fn submit_feedback(
+    State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     ValidatedJson(payload): ValidatedJson<FeedbackRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<(StatusCode, Json<FeedbackResponse>), AppError> {
     let idempotency_key = headers
         .get(HEADER_IDEMPOTENCY_KEY)
         .and_then(|v| v.to_str().ok())
@@ -192,23 +229,111 @@ async fn submit_feedback(
         return Err(AppError::validation(ctx.request_id, violations));
     }
 
-    Err(AppError::not_implemented(
-        ctx.request_id,
-        "POST /api/v1/feedback (feedback-intel)",
-    ))
+    let key = idempotency_key.unwrap_or("");
+    let outcome = state
+        .intel_store
+        .submit_feedback(&payload, key)
+        .await
+        .map_err(|err| map_intel_error(err, ctx.request_id))?;
+
+    let status = if outcome.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(outcome.response)))
 }
 
 async fn list_threats(
+    State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     ValidatedQuery(query): ValidatedQuery<ThreatSyncQuery>,
-) -> Result<StatusCode, AppError> {
-    query
+) -> Result<Json<PaginatedResult<ThreatEntry>>, AppError> {
+    let (page, page_size) = query
         .validate()
         .map_err(|details| AppError::validation(ctx.request_id, details))?;
-    Err(AppError::not_implemented(
-        ctx.request_id,
-        "GET /api/v1/threats (feedback-intel)",
-    ))
+
+    let page_data = state
+        .intel_store
+        .list_threats(&query, page, page_size)
+        .await
+        .map_err(|err| map_intel_error(err, ctx.request_id))?;
+
+    Ok(Json(page_data))
+}
+
+async fn get_provider_settings(State(state): State<AppState>) -> Json<ProviderSettingsResponse> {
+    Json(state.providers.snapshot())
+}
+
+async fn update_provider_settings(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<UpdateProviderSettingsRequest>,
+) -> Result<Json<ProviderSettingsResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+
+    let updated = state.providers.update(&payload).map_err(|err| {
+        AppError::validation(
+            ctx.request_id,
+            vec![FieldViolation::new(
+                "providers",
+                "INVALID_PROVIDER_CONFIG",
+                err.to_string(),
+            )],
+        )
+    })?;
+    Ok(Json(updated))
+}
+
+async fn test_provider_connection(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<TestProviderRequest>,
+) -> Result<Json<TestProviderResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    let result = state.providers.test_connection(payload.provider).await;
+    Ok(Json(result))
+}
+
+fn map_intel_error(err: IntelError, request_id: Uuid) -> AppError {
+    match err {
+        IntelError::ScanNotFound => AppError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "Referenced scan report was not found",
+            request_id,
+        ),
+        IntelError::IdempotencyKeyReused => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ApiErrorCode::IdempotencyKeyReused,
+            "Idempotency-Key was already used with a different payload",
+            request_id,
+        ),
+        IntelError::Database(_) => AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorCode::InternalError,
+            "Database storage operation failed",
+            request_id,
+        ),
+    }
 }
 
 async fn not_found_handler(Extension(ctx): Extension<RequestContext>) -> AppError {

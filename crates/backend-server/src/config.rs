@@ -46,6 +46,7 @@ pub struct ServerConfig {
     pub max_body_bytes: usize,
     pub request_timeout_secs: u64,
     pub metrics_enabled: bool,
+    pub provider_admin_enabled: bool,
     pub active_llm_backend: String,
 }
 
@@ -72,6 +73,7 @@ impl fmt::Debug for ServerConfig {
             .field("max_body_bytes", &self.max_body_bytes)
             .field("request_timeout_secs", &self.request_timeout_secs)
             .field("metrics_enabled", &self.metrics_enabled)
+            .field("provider_admin_enabled", &self.provider_admin_enabled)
             .field("active_llm_backend", &self.active_llm_backend)
             .finish()
     }
@@ -99,6 +101,7 @@ impl Default for ServerConfig {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             request_timeout_secs: 15,
             metrics_enabled: true,
+            provider_admin_enabled: true,
             active_llm_backend: "openai_compatible".to_owned(),
         }
     }
@@ -164,6 +167,8 @@ impl ServerConfig {
         let request_timeout_secs =
             parse_env("REQUEST_TIMEOUT_SECS", defaults.request_timeout_secs)?;
         let metrics_enabled = parse_env("METRICS_ENABLED", defaults.metrics_enabled)?;
+        let provider_admin_enabled =
+            parse_env("PROVIDER_ADMIN_ENABLED", defaults.provider_admin_enabled)?;
         let active_llm_backend =
             env_non_empty("LLM_PROVIDER").unwrap_or(defaults.active_llm_backend);
 
@@ -182,6 +187,7 @@ impl ServerConfig {
             max_body_bytes,
             request_timeout_secs,
             metrics_enabled,
+            provider_admin_enabled,
             active_llm_backend,
         };
         cfg.validate()?;

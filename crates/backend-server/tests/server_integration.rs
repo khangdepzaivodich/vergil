@@ -2,7 +2,11 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use backend_server::{build_router, AppState, AuthMode, ServerConfig};
 use http_body_util::BodyExt;
-use shared_contract::{ApiError, ApiErrorCode, DbStatus, HealthResponse, LivenessResponse};
+use shared_contract::{
+    ApiError, ApiErrorCode, DbStatus, FeedbackResponse, HealthResponse, LivenessResponse,
+    PaginatedResult, ProviderKindDto, ProviderSettingsResponse, RecommendedAction, RiskLevel,
+    ScanReport, TestProviderResponse,
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -88,6 +92,151 @@ async fn health_ready_returns_503_when_db_not_configured() -> TestResult {
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     let err: ApiError = read_json(res.into_body()).await?;
     assert_eq!(err.error.code, ApiErrorCode::ServiceUnavailable);
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_scan_history_and_idempotent_feedback_work_end_to_end() -> TestResult {
+    let app = test_app(ServerConfig::default());
+
+    let scan_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/scans")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"channel":"WEB_URL","input":{"type":"URL","url":"https://momo-vn.com/qua","extractedText":"Nhập mã OTP ngay trong 5 phút"}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(scan_res.status(), StatusCode::OK);
+    let report: ScanReport = read_json(scan_res.into_body()).await?;
+    assert_eq!(report.risk_level, RiskLevel::Critical);
+    assert_eq!(report.recommended_action, RecommendedAction::OverlayBlock);
+    assert!(!report.verify_questions.is_empty());
+
+    let list_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/scans")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let page: PaginatedResult<ScanReport> = read_json(list_res.into_body()).await?;
+    assert_eq!(page.data.len(), 1);
+    assert_eq!(page.data[0].scan_id, report.scan_id);
+
+    let get_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/scans/{}", report.scan_id))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(get_res.status(), StatusCode::OK);
+
+    let fb_body = format!(
+        r#"{{"scanId":"{}","verdict":"TRUE_POSITIVE"}}"#,
+        report.scan_id
+    );
+    let fb_first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/feedback")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "fb-e2e-1")
+                .body(Body::from(fb_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(fb_first.status(), StatusCode::CREATED);
+    let fb1: FeedbackResponse = read_json(fb_first.into_body()).await?;
+    assert!(!fb1.replayed);
+
+    let fb_replay = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/feedback")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "fb-e2e-1")
+                .body(Body::from(fb_body))?,
+        )
+        .await?;
+    assert_eq!(fb_replay.status(), StatusCode::OK);
+    let fb2: FeedbackResponse = read_json(fb_replay.into_body()).await?;
+    assert!(fb2.replayed);
+
+    let fb_conflict = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/feedback")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "fb-e2e-1")
+                .body(Body::from(format!(
+                    r#"{{"scanId":"{}","verdict":"FALSE_POSITIVE"}}"#,
+                    report.scan_id
+                )))?,
+        )
+        .await?;
+    assert_eq!(fb_conflict.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let err: ApiError = read_json(fb_conflict.into_body()).await?;
+    assert_eq!(err.error.code, ApiErrorCode::IdempotencyKeyReused);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_settings_update_masks_api_key_and_supports_cli_harnesses() -> TestResult {
+    let app = test_app(ServerConfig::default());
+
+    let put_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/providers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"defaultProvider":"OPENAI_COMPATIBLE","agentOverrides":{"EXPLAINER":"CLI_CLAUDE"},"openaiCompat":{"baseUrl":"https://api.example.com/v1","apiKey":"sk-super-secret-value-9999","model":"gpt-4o-mini"}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(put_res.status(), StatusCode::OK);
+    let body_bytes = put_res.into_body().collect().await?.to_bytes();
+    let raw_str = String::from_utf8(body_bytes.to_vec())?;
+    assert!(
+        !raw_str.contains("super-secret-value"),
+        "raw API key must never leak in response"
+    );
+    let settings: ProviderSettingsResponse = serde_json::from_str(&raw_str)?;
+    assert_eq!(settings.default_provider, ProviderKindDto::OpenaiCompatible);
+    assert!(settings.openai_compat.has_api_key);
+    assert_eq!(
+        settings.openai_compat.api_key_hint.as_deref(),
+        Some("sk-...9999")
+    );
+    assert_eq!(settings.cli_harnesses.len(), 3);
+
+    let test_res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_CLAUDE"}"#))?,
+        )
+        .await?;
+    assert_eq!(test_res.status(), StatusCode::OK);
+    let ping: TestProviderResponse = read_json(test_res.into_body()).await?;
+    assert_eq!(ping.provider, ProviderKindDto::CliClaude);
     Ok(())
 }
 
@@ -216,7 +365,7 @@ async fn api_key_auth_mode_enforces_constant_time_key_check() -> TestResult {
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(valid.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(valid.status(), StatusCode::OK);
     Ok(())
 }
 
