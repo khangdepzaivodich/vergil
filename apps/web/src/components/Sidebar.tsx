@@ -1,6 +1,6 @@
-import { Clock, Shield, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Activity, Clock, Shield, SlidersHorizontal } from "lucide-react";
 
-export type NavTab = "scan" | "history" | "providers";
+export type NavTab = "monitor" | "history" | "providers";
 
 interface Props {
   activeTab: NavTab;
@@ -10,9 +10,9 @@ interface Props {
 const NAV_ITEMS: ReadonlyArray<{
   id: NavTab;
   label: string;
-  Icon: typeof ShieldCheck;
+  Icon: typeof Activity;
 }> = [
-  { id: "scan", label: "Kiểm tra", Icon: ShieldCheck },
+  { id: "monitor", label: "Giám sát", Icon: Activity },
   { id: "history", label: "Lịch sử", Icon: Clock },
   { id: "providers", label: "Kết nối AI", Icon: SlidersHorizontal },
 ];

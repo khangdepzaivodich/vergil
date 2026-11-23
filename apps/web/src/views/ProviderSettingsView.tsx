@@ -5,6 +5,7 @@ import {
   type AgentKind,
   type ProviderKind,
   type ProviderSettingsResponse,
+  type TestLayaResponse,
   type TestProviderResponse,
   type VergilClient,
 } from "@vergil/contracts";
@@ -22,7 +23,7 @@ const PROVIDERS: ReadonlyArray<{ value: ProviderKind; label: string }> = [
 
 const AGENT_ROWS: ReadonlyArray<{ kind: AgentKind; label: string }> = [
   { kind: "DOMAIN", label: "Domain" },
-  { kind: "CONTENT_CHAT", label: "Content" },
+  { kind: "CONTENT_CHAT", label: "Content & Chat" },
   { kind: "FORM_VISUAL", label: "Form / Visual" },
   { kind: "EXPLAINER", label: "Explainer" },
 ];
@@ -37,10 +38,19 @@ export function ProviderSettingsView({ client }: Props) {
   const [model, setModel] = useState("");
   const [visionModel, setVisionModel] = useState("");
   const [overrides, setOverrides] = useState<Partial<Record<AgentKind, ProviderKind>>>({});
+
+  const [layaEnabled, setLayaEnabled] = useState(false);
+  const [layaBaseUrl, setLayaBaseUrl] = useState("");
+  const [layaApiKey, setLayaApiKey] = useState("");
+  const [layaModel, setLayaModel] = useState("");
+  const [layaThreshold, setLayaThreshold] = useState("0.45");
+
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingLaya, setTestingLaya] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [testResult, setTestResult] = useState<TestProviderResponse | null>(null);
+  const [layaTestResult, setLayaTestResult] = useState<TestLayaResponse | null>(null);
 
   const loadSettings = useCallback(
     async (signal?: AbortSignal) => {
@@ -54,6 +64,10 @@ export function ProviderSettingsView({ client }: Props) {
         setModel(res.openaiCompat.model);
         setVisionModel(res.openaiCompat.visionModel ?? "");
         setOverrides(res.agentOverrides);
+        setLayaEnabled(res.layaTriage.enabled);
+        setLayaBaseUrl(res.layaTriage.baseUrl);
+        setLayaModel(res.layaTriage.model ?? "");
+        setLayaThreshold(String(res.layaTriage.threshold));
       } catch (err: unknown) {
         if (signal?.aborted) return;
         if (err instanceof VergilApiError) {
@@ -79,6 +93,7 @@ export function ProviderSettingsView({ client }: Props) {
     setSaving(true);
     setNotice(null);
     setTestResult(null);
+    setLayaTestResult(null);
     try {
       const openaiCompat: {
         baseUrl?: string;
@@ -94,13 +109,34 @@ export function ProviderSettingsView({ client }: Props) {
         openaiCompat.apiKey = apiKey.trim();
       }
 
+      const parsedThreshold = Number.parseFloat(layaThreshold);
+      const layaTriage: {
+        enabled: boolean;
+        baseUrl: string;
+        model: string;
+        threshold?: number;
+        apiKey?: string;
+      } = {
+        enabled: layaEnabled,
+        baseUrl: layaBaseUrl.trim(),
+        model: layaModel.trim(),
+      };
+      if (Number.isFinite(parsedThreshold)) {
+        layaTriage.threshold = parsedThreshold;
+      }
+      if (layaApiKey.trim().length > 0) {
+        layaTriage.apiKey = layaApiKey.trim();
+      }
+
       const updated = await client.updateProviderSettings({
         defaultProvider,
         agentOverrides: overrides,
         openaiCompat,
+        layaTriage,
       });
       setSettings(updated);
       setApiKey("");
+      setLayaApiKey("");
       setNotice({ kind: "success", text: "Đã lưu." });
     } catch (err: unknown) {
       if (err instanceof VergilApiError) {
@@ -131,6 +167,23 @@ export function ProviderSettingsView({ client }: Props) {
       });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function handleTestLaya() {
+    setTestingLaya(true);
+    setLayaTestResult(null);
+    try {
+      const res = await client.testLayaConnection();
+      setLayaTestResult(res);
+    } catch (err: unknown) {
+      setLayaTestResult({
+        ok: false,
+        latencyMs: 0,
+        message: err instanceof Error ? err.message : "Không thể kết nối Laya",
+      });
+    } finally {
+      setTestingLaya(false);
     }
   }
 
@@ -185,7 +238,83 @@ export function ProviderSettingsView({ client }: Props) {
   return (
     <form onSubmit={handleSave} className="space-y-6">
       <section className="space-y-2.5">
-        <h2 className="text-[13px] font-semibold text-zinc-900">Provider</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-[13px] font-semibold text-zinc-900">Lớp lọc Laya System 1</h2>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700">
+            <input
+              type="checkbox"
+              checked={layaEnabled}
+              onChange={(e) => setLayaEnabled(e.target.checked)}
+              className="h-4 w-4 accent-zinc-900"
+            />
+            <span>Kích hoạt</span>
+          </label>
+        </div>
+
+        <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="laya-base-url" className="text-[13px] text-zinc-700">
+              Endpoint URL
+            </label>
+            <input
+              id="laya-base-url"
+              type="url"
+              value={layaBaseUrl}
+              onChange={(e) => setLayaBaseUrl(e.target.value)}
+              placeholder="http://127.0.0.1:8787"
+              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+            />
+          </div>
+
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="laya-model" className="text-[13px] text-zinc-700">
+              Model
+            </label>
+            <input
+              id="laya-model"
+              type="text"
+              value={layaModel}
+              onChange={(e) => setLayaModel(e.target.value)}
+              placeholder="Tùy chọn"
+              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+            />
+          </div>
+
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="laya-threshold" className="text-[13px] text-zinc-700">
+              Ngưỡng kích hoạt (0.05–0.95)
+            </label>
+            <input
+              id="laya-threshold"
+              type="number"
+              min="0.05"
+              max="0.95"
+              step="0.05"
+              value={layaThreshold}
+              onChange={(e) => setLayaThreshold(e.target.value)}
+              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 tabular-nums focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+            />
+          </div>
+
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="laya-api-key" className="text-[13px] text-zinc-700">
+              API Key
+            </label>
+            <input
+              id="laya-api-key"
+              type="password"
+              autoComplete="off"
+              value={layaApiKey}
+              onChange={(e) => setLayaApiKey(e.target.value)}
+              placeholder={settings?.layaTriage.hasApiKey ? "Giữ nguyên khóa cũ" : "Tùy chọn"}
+              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+            />
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-2.5">
+        <h2 className="text-[13px] font-semibold text-zinc-900">Provider phân tích</h2>
         <div className="divide-y divide-zinc-200 overflow-hidden rounded-lg border border-zinc-200 bg-white">
           {PROVIDERS.map((item) => {
             const cliInfo = settings?.cliHarnesses.find((c) => c.provider === item.value);
@@ -323,7 +452,7 @@ export function ProviderSettingsView({ client }: Props) {
         </div>
       </details>
 
-      <div className="flex flex-wrap items-center gap-3 border-t border-zinc-200 pt-5">
+      <div className="flex flex-wrap items-center gap-2.5 border-t border-zinc-200 pt-5">
         <button
           type="submit"
           disabled={saving}
@@ -338,7 +467,16 @@ export function ProviderSettingsView({ client }: Props) {
           className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
         >
           <Plug className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-          <span>{testing ? "Đang kiểm tra..." : "Kiểm tra kết nối"}</span>
+          <span>{testing ? "Đang kiểm tra..." : "Kiểm tra AI"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleTestLaya}
+          disabled={testingLaya}
+          className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+        >
+          <Plug className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+          <span>{testingLaya ? "Đang kiểm tra..." : "Kiểm tra Laya"}</span>
         </button>
         {notice && (
           <span
@@ -371,6 +509,29 @@ export function ProviderSettingsView({ client }: Props) {
               {testResult.ok ? "Thành công" : "Thất bại"} · {testResult.latencyMs} ms
             </p>
             <p className="mt-0.5 font-mono text-[11px] opacity-90">{testResult.message}</p>
+          </div>
+        </div>
+      )}
+
+      {layaTestResult && (
+        <div
+          role="status"
+          className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 text-xs ${
+            layaTestResult.ok
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-rose-200 bg-rose-50 text-rose-900"
+          }`}
+        >
+          {layaTestResult.ok ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+          ) : (
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+          )}
+          <div>
+            <p className="font-medium tabular-nums">
+              Laya: {layaTestResult.ok ? "Thành công" : "Thất bại"} · {layaTestResult.latencyMs} ms
+            </p>
+            <p className="mt-0.5 font-mono text-[11px] opacity-90">{layaTestResult.message}</p>
           </div>
         </div>
       )}
