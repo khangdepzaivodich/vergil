@@ -1,40 +1,21 @@
-# Implementation Plan: agent-harness — V1
+# Implementation Plan: Khang Backend Complete (scam-detectors + feedback-intel + Provider/Harness Manager)
 
-Source spec: [spec/SPEC-agent-harness.md](../spec/SPEC-agent-harness.md)
+Source specs:
+- [spec/SPEC-scam-detectors.md](../spec/SPEC-scam-detectors.md)
+- [spec/SPEC-feedback-intel.md](../spec/SPEC-feedback-intel.md)
+- [spec/SPEC-agent-harness.md](../spec/SPEC-agent-harness.md) (Runtime BYOK & External Harness Management)
 
 ## Overview
 
-Triển khai lõi điều phối Multi-Agent (`crates/agent-harness`) đạt chuẩn production: tầng cấu hình & guardrails chống prompt injection / che PII, trait `LlmProvider` hỗ trợ cả `OpenAiCompatibleProvider` (HTTP `< 4s`, JSON mode, Vision, semaphore, circuit breaker, bounded retry) lẫn `CliHarnessProvider` (allowlisted subprocess adapter cho `claude`, `codex`, `antigravity`), cơ chế `ProviderRegistry` hỗ trợ mặc định toàn cục + override từng agent, bộ hợp nhất Rule + AI (`RiskFusionPolicy` + `ThresholdProvider`), và `Orchestrator` chạy song song `< 3600ms` kèm deterministic Vietnamese fallback explainer.
+Hoàn thiện 100% toàn bộ phần Backend của Khang cùng giao diện quản trị kết nối AI & kiểm thử quét trực tiếp:
+1. `scam-detectors`: 4 agents (Domain/Lookalike/Cloaking, Content Web/PDF [không phân tích đoạn chat riêng tư], Form/Visual, Explainer).
+2. `feedback-intel`: Lưu lịch sử & phản hồi trên PostgreSQL 16 (có fallback in-memory khi chưa gắn `DATABASE_URL`), atomic `Idempotency-Key`, chỉnh ngưỡng kẹp biên `±10`, chống poisoning cộng đồng (quorum 3 `clientId`).
+3. Runtime Provider/Harness Connection Management (`GET/PUT /api/v1/providers`, `POST /api/v1/providers/test`) hỗ trợ hot-swap OpenAI-compatible API key (ẩn khóa, chỉ trả masked hint) và kết nối trực tiếp CLI harnesses (`claude`, `codex`, `antigravity`).
+4. Đấu nối live toàn bộ API trong `backend-server`, nối HTTP IPC thật trong `apps/desktop/src-tauri`, và thêm bảng điều khiển kết nối AI + Quick Scan trong `apps/web`.
 
-## Architecture Decisions
-
-- **Global + Per-Agent Provider Resolution:** `LLM_PROVIDER` đặt mặc định toàn cục (`openai_compatible` | `cli_claude` | `cli_codex` | `cli_antigravity`), cho phép ghi đè từng agent qua `LLM_PROVIDER_DOMAIN`, `LLM_PROVIDER_CONTENT_CHAT`, `LLM_PROVIDER_FORM_VISUAL`, `LLM_PROVIDER_EXPLAINER`.
-- **No-dilution Risk Fusion (`US-23`):** Các agent không áp dụng (`confidence == 0.0` hoặc `timed_out`) không kéo tụt điểm của agent phát hiện rủi ro thực sự; hard-floor rules bảo vệ tuyệt đối các ca nghiêm trọng (`.pdf.exe`, `AnyDesk` + ngân hàng, `lookalike` + OTP).
-- **Resilience under `< 4s` SLA (`US-20`):** Ngân sách tổng `3600ms` (specialist `2200ms`, explainer `1200ms`), retry tối đa `1` lần chỉ khi còn `>= 800ms` và chỉ cho lỗi transient; circuit breaker ngắt nhanh sau `5` lỗi 5xx/network liên tiếp trong `15s`.
-- **Safe CLI Execution:** `CliHarnessProvider` dùng `tokio::process::Command` với mảng tham số + `stdin` + `kill_on_drop(true)` + allowlist tên binary, cấm tuyệt đối shell interpolation.
-
-## Task List
-
-### Phase 1: Config, Error & Guardrails (TDD)
-- [x] Task 1: Workspace deps + `config.rs`, `error.rs`, `guardrails.rs` + `guardrails_tests.rs`
-
-### Phase 2: Pluggable LLM & CLI Harness Providers (TDD)
-- [x] Task 2: `provider/{mod,openai_compat,cli_harness,registry}.rs` + `openai_compat_tests.rs` & `cli_harness_tests.rs`
-
-### Checkpoint: Providers & Guardrails
-- [x] `wiremock` HTTP tests và safe subprocess CLI tests pass 100%
-
-### Phase 3: Agent Traits, Rule+AI Fusion & Parallel Orchestrator (TDD)
-- [x] Task 3: `agent.rs`, `fusion.rs`, `orchestrator.rs` + `orchestrator_tests.rs` (chứng minh chạy song song `< 4s`, partial timeout degradation, fallback explainer tiếng Việt, rule+AI fusion)
-
-### Checkpoint: Complete & Verified
-- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass 100% với 0 warning
-- [x] Cập nhật `spec/capability-map.md`, `tasks/todo.md`, `.env.example`, và commit nguyên tử trên `main`
-
-## Risks and Mitigations
-
-| Risk | Impact | Mitigation |
-|------|--------|------------|
-| Model trả JSON bọc markdown fence hoặc sai kiểu số | High | `extract_json_value` bóc tách an toàn + `serde` strict validation + 1 retry nếu còn ngân sách |
-| CLI harness khởi chạy chậm vượt `< 4s` | Med | Mặc định production dùng `openai_compatible`; `CliHarnessProvider` có timeout cứng + `kill_on_drop(true)` |
-| Một agent treo làm kẹt toàn bộ pipeline | High | Cắt timeout từng specialist riêng (`2200ms`), đánh dấu `timedOut: true`, vẫn tổng hợp và trả `ScanReport` `< 3600ms` |
+## Completed Checkpoints
+- [x] `shared-contract` + `packages/contracts` mở rộng contract Provider/Harness + golden fixture thứ 11 (`provider_settings.json`)
+- [x] `crates/scam-detectors` (5/5 test suite pass, đảm bảo bảo mật bỏ qua `Chat.text`)
+- [x] `crates/feedback-intel` + `migrations/0002_adaptive_thresholds.sql` (pass unit + PostgreSQL 16 migrations)
+- [x] `crates/backend-server` live endpoints (`POST/GET /api/v1/scans`, `GET /api/v1/scans/{id}`, `POST /api/v1/feedback`, `GET /api/v1/threats`, `GET/PUT /api/v1/providers`, `POST /api/v1/providers/test`)
+- [x] `apps/desktop/src-tauri` & `apps/web` (`ProviderHarnessPanel` + `QuickScanPanel`) compile và build sạch 0 warning
