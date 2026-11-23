@@ -1,10 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  VergilApiError,
-  createVergilClient,
-  isTauriRuntime,
-  type HealthResponse,
-} from "@vergil/contracts";
+import { useMemo, useState } from "react";
+import { createVergilClient, isTauriRuntime } from "@vergil/contracts";
 import { invoke } from "@tauri-apps/api/core";
 import { Sidebar, type NavTab } from "./components/Sidebar.js";
 import { HistoryView } from "./views/HistoryView.js";
@@ -33,45 +28,10 @@ export function App() {
   );
 
   const [activeTab, setActiveTab] = useState<NavTab>("scan");
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-
-  const refreshHealth = useCallback(
-    (signal?: AbortSignal) => {
-      client
-        .getHealth(signal)
-        .then((data) => {
-          setHealth(data);
-          setHealthError(null);
-        })
-        .catch((err: unknown) => {
-          if (signal?.aborted) return;
-          setHealth(null);
-          if (err instanceof VergilApiError) {
-            setHealthError(`${err.code}: ${err.message}`);
-          } else {
-            setHealthError(err instanceof Error ? err.message : "Backend unreachable");
-          }
-        });
-    },
-    [client],
-  );
-
-  useEffect(() => {
-    const controller = new AbortController();
-    refreshHealth(controller.signal);
-    return () => controller.abort();
-  }, [refreshHealth]);
 
   return (
     <div className="flex h-screen overflow-hidden bg-white text-zinc-900">
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        health={health}
-        healthError={healthError}
-        onRefreshHealth={() => refreshHealth()}
-      />
+      <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 px-8">
@@ -89,12 +49,7 @@ export function App() {
               />
             )}
             {activeTab === "history" && <HistoryView client={client} />}
-            {activeTab === "providers" && (
-              <ProviderSettingsView
-                client={client}
-                onUpdated={() => refreshHealth()}
-              />
-            )}
+            {activeTab === "providers" && <ProviderSettingsView client={client} />}
           </div>
         </main>
       </div>

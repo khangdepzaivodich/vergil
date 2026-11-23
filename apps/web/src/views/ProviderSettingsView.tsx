@@ -11,7 +11,6 @@ import {
 
 interface Props {
   client: VergilClient;
-  onUpdated: () => void;
 }
 
 const PROVIDERS: ReadonlyArray<{ value: ProviderKind; label: string }> = [
@@ -28,7 +27,7 @@ const AGENT_ROWS: ReadonlyArray<{ kind: AgentKind; label: string }> = [
   { kind: "EXPLAINER", label: "Explainer" },
 ];
 
-export function ProviderSettingsView({ client, onUpdated }: Props) {
+export function ProviderSettingsView({ client }: Props) {
   const [settings, setSettings] = useState<ProviderSettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -103,7 +102,6 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
       setSettings(updated);
       setApiKey("");
       setNotice({ kind: "success", text: "Đã lưu." });
-      onUpdated();
     } catch (err: unknown) {
       if (err instanceof VergilApiError) {
         setNotice({ kind: "error", text: `${err.code}: ${err.message}` });

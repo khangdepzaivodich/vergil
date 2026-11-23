@@ -1,14 +1,10 @@
-import { Clock, RefreshCw, Shield, ShieldCheck, SlidersHorizontal } from "lucide-react";
-import type { HealthResponse } from "@vergil/contracts";
+import { Clock, Shield, ShieldCheck, SlidersHorizontal } from "lucide-react";
 
 export type NavTab = "scan" | "history" | "providers";
 
 interface Props {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  health: HealthResponse | null;
-  healthError: string | null;
-  onRefreshHealth: () => void;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -21,18 +17,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "providers", label: "Kết nối AI", Icon: SlidersHorizontal },
 ];
 
-export function Sidebar({
-  activeTab,
-  onSelectTab,
-  health,
-  healthError,
-  onRefreshHealth,
-}: Props) {
-  const isOnline = health !== null && healthError === null;
-  const statusDetail = health
-    ? `DB: ${health.dbStatus} · AI: ${health.activeLlmBackend}`
-    : (healthError ?? "Không thể kết nối máy chủ");
-
+export function Sidebar({ activeTab, onSelectTab }: Props) {
   return (
     <aside className="flex w-56 shrink-0 select-none flex-col border-r border-zinc-200 bg-[#f7f8fa]">
       <div className="flex h-12 items-center gap-2.5 border-b border-zinc-200/80 px-4">
@@ -68,27 +53,6 @@ export function Sidebar({
           );
         })}
       </nav>
-
-      <div
-        title={statusDetail}
-        className="flex items-center justify-between border-t border-zinc-200/80 px-3.5 py-2.5 text-xs"
-      >
-        <div className="flex items-center gap-2">
-          <span
-            className={`h-2 w-2 rounded-full ${isOnline ? "bg-emerald-500" : "bg-rose-500"}`}
-            aria-hidden="true"
-          />
-          <span className="text-zinc-700">{isOnline ? "Hoạt động" : "Mất kết nối"}</span>
-        </div>
-        <button
-          type="button"
-          onClick={onRefreshHealth}
-          aria-label="Làm mới trạng thái"
-          className="rounded p-1 text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-900"
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
     </aside>
   );
 }
