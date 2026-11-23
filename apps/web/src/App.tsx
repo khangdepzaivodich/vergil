@@ -42,6 +42,16 @@ export function App() {
     const saved = Number(localStorage.getItem("vergil:uiOpacity"));
     return Number.isFinite(saved) && saved >= 0 && saved <= 100 ? saved : 100;
   });
+  const [closeToTray, setCloseToTray] = useState<boolean>(
+    () => localStorage.getItem("vergil:closeToTray") !== "false",
+  );
+
+  useEffect(() => {
+    localStorage.setItem("vergil:closeToTray", String(closeToTray));
+    if (inDesktop) {
+      invoke("set_close_to_tray", { enabled: closeToTray }).catch(() => {});
+    }
+  }, [closeToTray, inDesktop]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
@@ -105,6 +115,8 @@ export function App() {
                 onToggleDarkMode={setDarkMode}
                 uiOpacity={uiOpacity}
                 onChangeUiOpacity={setUiOpacity}
+                closeToTray={closeToTray}
+                onToggleCloseToTray={setCloseToTray}
               />
             )}
           </div>

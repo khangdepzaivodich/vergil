@@ -77,6 +77,64 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn set_close_to_tray(
+    enabled: bool,
+    state: tauri::State<'_, Arc<std::sync::atomic::AtomicBool>>,
+) {
+    state.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn get_start_with_windows() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Vergil",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(output.status.success())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn set_start_with_windows(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_str = format!("\"{}\"", exe.display());
+            let status = std::process::Command::new("reg")
+                .args(["add", RUN_KEY, "/v", "Vergil", "/t", "REG_SZ", "/d", &exe_str, "/f"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("Failed to add startup registry entry".into());
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", "Vergil", "/f"])
+                .status();
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
 fn setup_tray(app: &tauri::App, is_quitting: Arc<std::sync::atomic::AtomicBool>) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -125,8 +183,12 @@ pub fn run() {
     let is_quitting_tray = Arc::clone(&is_quitting);
     let is_quitting_window = Arc::clone(&is_quitting);
 
+    let close_to_tray = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let close_to_tray_window = Arc::clone(&close_to_tray);
+
     let builder = tauri::Builder::default()
         .manage(runtime_state)
+        .manage(close_to_tray)
         .setup(move |app| {
             spawn_browser_watcher(app.handle().clone(), watcher_state);
             setup_tray(app, is_quitting_tray)?;
@@ -137,16 +199,20 @@ pub fn run() {
                 return;
             }
             match event {
-                // Close button: hide to tray instead of quitting, unless explicit exit.
+                // Close button: hide to tray instead of quitting, unless explicit exit or close_to_tray is disabled.
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if !is_quitting_window.load(std::sync::atomic::Ordering::Relaxed) {
+                    if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
+                        && !is_quitting_window.load(std::sync::atomic::Ordering::Relaxed)
+                    {
                         api.prevent_close();
                         let _ = window.hide();
                     }
                 }
-                // Minimize button: hide to tray.
+                // Minimize button: hide to tray when close_to_tray is enabled.
                 tauri::WindowEvent::Resized(_) => {
-                    if window.is_minimized().unwrap_or(false) {
+                    if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
+                        && window.is_minimized().unwrap_or(false)
+                    {
                         let _ = window.hide();
                     }
                 }
@@ -166,6 +232,9 @@ pub fn run() {
             get_monthly_stats,
             get_windows_accent_color,
             set_window_theme,
+            set_close_to_tray,
+            get_start_with_windows,
+            set_start_with_windows,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
