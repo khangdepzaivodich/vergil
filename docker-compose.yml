@@ -19,7 +19,6 @@ services:
       retries: 10
 
   backend:
-    profiles: ["full"]
     build:
       context: .
       dockerfile: Dockerfile
@@ -31,13 +30,36 @@ services:
     environment:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 8080
-      LOG_FORMAT: json
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-backend_server=info,tower_http=info,sqlx=warn}
       DATABASE_URL: postgres://${POSTGRES_USER:-vergil}:${POSTGRES_PASSWORD:-vergil_dev_change_me}@postgres:5432/${POSTGRES_DB:-vergil}
       AUTH_MODE: ${AUTH_MODE:-rate_limited_public}
       API_KEY: ${API_KEY:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://tauri.localhost,tauri://localhost}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
+      OPENAI_COMPAT_VISION_MODEL: ${OPENAI_COMPAT_VISION_MODEL:-}
     ports:
       - "${SERVER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: vergil-web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-5173}:8080"
 
 volumes:
   vergil_pgdata:

@@ -24,47 +24,53 @@ Monorepo cho hệ thống phát hiện và ngăn chặn lừa đảo trực tuy�
 - **Windows (cho Tauri v2 Desktop & build Rust native):** Visual Studio C++ Build Tools kèm **Windows 11 SDK** và WebView2 Runtime.
 - **PostgreSQL 16:** Chạy local qua Docker trong WSL (`wsl docker compose up -d postgres`) hoặc dùng Supabase PostgreSQL.
 
-## Quickstart
+## Quickstart (1 lệnh)
 
-### 1. Khởi chạy biến môi trường và PostgreSQL local (WSL Docker)
+### Cách A: Chạy toàn bộ Server Stack + Web Demo bằng Docker Compose (1 lệnh)
 
 ```powershell
 Copy-Item .env.example .env
-wsl docker compose up -d postgres
+wsl docker compose up --build -d
 ```
 
-### 2. Backend Rust (Khang)
+Khởi chạy đồng thời:
+- **PostgreSQL 16** (`127.0.0.1:5432`, tự chạy `migrations/0001_init_core.sql`)
+- **Rust Backend** (`http://127.0.0.1:8080`: `/api/v1/health/live`, `/api/v1/health/ready`, `/api/v1/health`, `/metrics`)
+- **Web Demo UI** (`http://localhost:5173`, proxy `/api/*` sang `backend:8080`)
+
+### Cách B: Chạy toàn bộ Backend + Desktop App Tauri v2 trên Windows (1 lệnh)
+
+> Tauri v2 Desktop App cần chạy native trên Windows host (không đặt trong Linux Docker container vì cần WebView2, System Tray, Windows UI Automation và canh thư mục `Downloads`/`Zalo Received Files`).
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p backend-server
+pnpm run dev:all
 ```
 
-Kiểm tra nhanh server:
-- Liveness: `GET http://127.0.0.1:8080/api/v1/health/live`
-- Readiness (PostgreSQL): `GET http://127.0.0.1:8080/api/v1/health/ready`
-- Health summary: `GET http://127.0.0.1:8080/api/v1/health`
-- Prometheus RED metrics: `GET http://127.0.0.1:8080/metrics`
+Lệnh này tự tạo `.env` nếu chưa có, khởi chạy `postgres` trong WSL Docker, chạy `backend-server` native trên Windows, chờ `/api/v1/health/ready` xanh, rồi mở luôn cửa sổ **Tauri v2 Desktop App** (và tự dừng backend khi đóng app).
 
-### 3. TypeScript Contracts & Web Demo (Chương)
+### Chạy riêng từng phần khi phát triển
 
-```powershell
-pnpm install --frozen-lockfile
-pnpm run lint
-pnpm run typecheck
-pnpm run test:coverage
-pnpm run dev:web
-```
-
-### 4. Tauri v2 Desktop App (Kỳ)
-
-```powershell
-pnpm install --frozen-lockfile
-cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
-pnpm run dev:desktop
-```
+1. **Backend Rust (Khang):**
+   ```powershell
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   cargo run -p backend-server
+   ```
+2. **TypeScript Contracts & Web Demo (Chương):**
+   ```powershell
+   pnpm install --frozen-lockfile
+   pnpm run lint
+   pnpm run typecheck
+   pnpm run test:coverage
+   pnpm run dev:web
+   ```
+3. **Tauri v2 Desktop App (Kỳ):**
+   ```powershell
+   pnpm install --frozen-lockfile
+   cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+   pnpm run dev:desktop
+   ```
 
 ## Tài liệu kỹ thuật & Specs theo thành viên
 

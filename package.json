@@ -15,6 +15,7 @@
     "build:web": "pnpm --filter @vergil/web build",
     "dev:web": "pnpm --filter @vergil/web dev",
     "dev:desktop": "pnpm --filter @vergil/desktop tauri dev",
+    "dev:all": "powershell -ExecutionPolicy Bypass -File scripts/dev.ps1",
     "audit:js": "pnpm audit --audit-level=high"
   }
 }
