@@ -81,5 +81,9 @@ jobs:
         with:
           workspaces: "apps/desktop/src-tauri -> target"
 
+      - name: Ensure frontendDist directory exists for Tauri context macro
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path apps/web/dist | Out-Null
+
       - name: Check Tauri Rust crate compiles against shared-contract
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
