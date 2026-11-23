@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum IntelError {
+    #[error("PostgreSQL database is not configured")]
+    DatabaseNotConfigured,
+
     #[error("referenced scan was not found")]
     ScanNotFound,
 

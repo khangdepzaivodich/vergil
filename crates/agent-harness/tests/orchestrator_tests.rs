@@ -10,6 +10,8 @@ use shared_contract::{
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 struct DelayedAgent {
     kind: AgentKind,
     delay: Duration,
@@ -39,20 +41,13 @@ impl ScamAgent for DelayedAgent {
     }
 }
 
-struct FailingExplainer;
+struct SlowExplainer;
 
 #[async_trait]
-impl ExplainerAgent for FailingExplainer {
+impl ExplainerAgent for SlowExplainer {
     async fn explain(&self, _input: &ExplainerInput<'_>) -> Result<ExplainerOutput, HarnessError> {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        Ok(ExplainerOutput {
-            headline_vi: String::new(),
-            explanation_vi: String::new(),
-            reasons_vi: Vec::new(),
-            verify_questions: Vec::new(),
-            shareable_summary_vi: String::new(),
-            latency_ms: 0,
-        })
+        Err(HarnessError::Timeout(5000))
     }
 }
 
@@ -93,7 +88,7 @@ fn sample_url_request() -> ScanRequest {
 }
 
 #[tokio::test]
-async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() {
+async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() -> TestResult {
     let specialists: Vec<Arc<dyn ScamAgent>> = vec![
         Arc::new(DelayedAgent {
             kind: AgentKind::Domain,
@@ -121,14 +116,11 @@ async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() {
         }),
     ];
 
-    let orchestrator = Orchestrator::new(
-        specialists,
-        Some(Arc::new(FastExplainer)),
-        TimeBudgets::default(),
-    );
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
 
     let start = Instant::now();
-    let report = orchestrator.analyze(&sample_url_request()).await;
+    let report = orchestrator.analyze(&sample_url_request()).await?;
     let elapsed = start.elapsed();
 
     assert!(
@@ -140,49 +132,30 @@ async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() {
     assert!(report.risk_score >= 92);
     assert_eq!(report.agent_findings.len(), 4);
     assert_eq!(report.verify_questions.len(), 1);
+    Ok(())
 }
 
 #[tokio::test]
-async fn orchestrator_degrades_gracefully_when_specialist_and_explainer_timeout() {
-    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
-        Arc::new(DelayedAgent {
-            kind: AgentKind::Domain,
-            delay: Duration::from_millis(50),
-            score: 90,
-            confidence: 0.95,
-            signals: vec!["LOOKALIKE_BRAND_MOMO".to_owned()],
-            summary_vi: "Tên miền giả mạo MoMo.".to_owned(),
-        }),
-        Arc::new(DelayedAgent {
-            kind: AgentKind::FormVisual,
-            delay: Duration::from_secs(5),
-            score: 10,
-            confidence: 0.5,
-            signals: Vec::new(),
-            summary_vi: "Treo".to_owned(),
-        }),
-    ];
+async fn orchestrator_returns_explicit_timeout_error_instead_of_fabricating_explainer() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![Arc::new(DelayedAgent {
+        kind: AgentKind::Domain,
+        delay: Duration::from_millis(50),
+        score: 90,
+        confidence: 0.95,
+        signals: vec!["LOOKALIKE_BRAND_MOMO".to_owned()],
+        summary_vi: "Tên miền giả mạo MoMo.".to_owned(),
+    })];
 
     let budgets = TimeBudgets {
         specialist_timeout: Duration::from_millis(250),
-        explainer_timeout: Duration::from_millis(200),
-        total_pipeline_budget: Duration::from_millis(800),
+        explainer_timeout: Duration::from_millis(150),
+        total_pipeline_budget: Duration::from_millis(600),
         min_retry_margin: Duration::from_millis(100),
     };
 
-    let orchestrator = Orchestrator::new(specialists, Some(Arc::new(FailingExplainer)), budgets);
-    let start = Instant::now();
-    let report = orchestrator.analyze(&sample_url_request()).await;
-    let elapsed = start.elapsed();
-
-    assert!(elapsed < Duration::from_millis(900));
-    assert_eq!(report.risk_level, RiskLevel::Critical);
-    assert!(report
-        .agent_findings
-        .iter()
-        .any(|f| f.agent == AgentKind::FormVisual && f.timed_out));
-    assert!(!report.verify_questions.is_empty());
-    assert!(report.shareable_summary_vi.contains("[Vergil]"));
+    let orchestrator = Orchestrator::new(specialists, Arc::new(SlowExplainer), budgets);
+    let err = orchestrator.analyze(&sample_url_request()).await;
+    assert!(matches!(err, Err(HarnessError::Timeout(_))));
 }
 
 #[test]

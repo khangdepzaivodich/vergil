@@ -22,8 +22,7 @@ struct LlmExplainerPayload {
 
 /// Explainer Agent (`US-19`): synthesizes multi-agent evidence into plain Vietnamese warnings,
 /// 1–2 quick verification questions (`US-03`), and a shareable family summary (`US-05`).
-/// When no LLM is configured or the provider times out, `Orchestrator` transparently falls
-/// back to the deterministic Vietnamese explainer (< 1ms).
+/// Propagates provider configuration, timeout, and schema errors honestly via `HarnessError`.
 pub struct LlmExplainerAgent {
     providers: Arc<ProviderManager>,
 }

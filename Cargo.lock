@@ -186,6 +186,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -1832,13 +1833,14 @@ dependencies = [
  "async-trait",
  "chrono",
  "idna",
- "regex",
  "reqwest",
  "serde",
+ "serde_json",
  "shared-contract",
  "strsim",
  "tokio",
  "url",
+ "wiremock",
 ]
 
 [[package]]

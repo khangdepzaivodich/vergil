@@ -119,11 +119,6 @@ impl DomainAgent {
             notes.push("Trang không sử dụng chứng chỉ mã hóa SSL/HTTPS.".to_owned());
         }
 
-        if parsed.as_str().len() > 140 && parsed.query().is_some() {
-            score = score.saturating_add(8).min(100);
-            signals.push("OBFUSCATED_LONG_URL".to_owned());
-        }
-
         if self.network_enrichment
             && deadline_remaining >= Duration::from_millis(500)
             && validate_public_http_url(raw_url, "url").is_ok()

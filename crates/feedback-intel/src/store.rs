@@ -9,13 +9,10 @@ use shared_contract::{
     ThreatEntry, ThreatIndicatorType, ThreatListKind, ThreatSyncQuery, VerifyQuestion,
 };
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 
-const MAX_MEMORY_SCANS: usize = 500;
 const COMMUNITY_QUORUM_MIN_CLIENTS: usize = 3;
 
 const PROTECTED_OFFICIAL_DOMAINS: &[&str] = &[
@@ -47,27 +44,11 @@ pub struct SubmissionOutcome {
     pub replayed: bool,
 }
 
-#[derive(Debug, Clone)]
-struct StoredFeedback {
-    response: FeedbackResponse,
-    request_hash: String,
-    channel: ScanChannel,
-    indicator_host: Option<String>,
-    client_id: Option<Uuid>,
-}
-
-#[derive(Default)]
-struct MemoryState {
-    scans: VecDeque<(Option<Uuid>, ScanReport)>,
-    feedback_by_key: HashMap<String, StoredFeedback>,
-    threats: Vec<ThreatEntry>,
-}
-
-/// Unified intelligence & history store backed by PostgreSQL (`sqlx`) in production
-/// with a bounded in-memory fallback when `DATABASE_URL` is not configured.
+/// PostgreSQL-backed intelligence & history store (`sqlx`).
+/// Never fakes persistence in memory: returns `IntelError::DatabaseNotConfigured`
+/// when PostgreSQL is unavailable.
 pub struct IntelStore {
     db: Option<PgPool>,
-    memory: RwLock<MemoryState>,
     thresholds: Arc<AdaptiveThresholdProvider>,
 }
 
@@ -76,7 +57,6 @@ impl IntelStore {
     pub fn new(db: Option<PgPool>) -> Self {
         Self {
             db,
-            memory: RwLock::new(MemoryState::default()),
             thresholds: Arc::new(AdaptiveThresholdProvider::new()),
         }
     }
@@ -86,82 +66,70 @@ impl IntelStore {
         Arc::clone(&self.thresholds) as Arc<dyn ThresholdProvider>
     }
 
+    fn require_pool(&self) -> Result<&PgPool, IntelError> {
+        self.db.as_ref().ok_or(IntelError::DatabaseNotConfigured)
+    }
+
     pub async fn save_scan(
         &self,
         report: &ScanReport,
         client_id: Option<Uuid>,
     ) -> Result<(), IntelError> {
-        if let Some(pool) = &self.db {
-            let reasons_json = serde_json::to_value(&report.reasons_vi)
-                .map_err(|e| IntelError::Database(e.to_string()))?;
-            let questions_json = serde_json::to_value(&report.verify_questions)
-                .map_err(|e| IntelError::Database(e.to_string()))?;
-            let findings_json = serde_json::to_value(&report.agent_findings)
-                .map_err(|e| IntelError::Database(e.to_string()))?;
-
-            sqlx::query(
-                "INSERT INTO scans (
-                    scan_id, schema_version, client_id, channel, target_preview,
-                    risk_level, risk_score, recommended_action, headline_vi, explanation_vi,
-                    reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
-                    total_latency_ms, created_at
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-                ON CONFLICT (scan_id) DO NOTHING",
-            )
-            .bind(report.scan_id)
-            .bind(&report.schema_version)
-            .bind(client_id)
-            .bind(channel_to_db(report.channel))
-            .bind(&report.target_preview)
-            .bind(risk_to_db(report.risk_level))
-            .bind(i16::from(report.risk_score))
-            .bind(action_to_db(report.recommended_action))
-            .bind(&report.headline_vi)
-            .bind(&report.explanation_vi)
-            .bind(reasons_json)
-            .bind(questions_json)
-            .bind(&report.shareable_summary_vi)
-            .bind(findings_json)
-            .bind(i32::try_from(report.total_latency_ms).unwrap_or(i32::MAX))
-            .bind(report.created_at)
-            .execute(pool)
-            .await
+        let pool = self.require_pool()?;
+        let reasons_json = serde_json::to_value(&report.reasons_vi)
+            .map_err(|e| IntelError::Database(e.to_string()))?;
+        let questions_json = serde_json::to_value(&report.verify_questions)
+            .map_err(|e| IntelError::Database(e.to_string()))?;
+        let findings_json = serde_json::to_value(&report.agent_findings)
             .map_err(|e| IntelError::Database(e.to_string()))?;
 
-            return Ok(());
-        }
+        sqlx::query(
+            "INSERT INTO scans (
+                scan_id, schema_version, client_id, channel, target_preview,
+                risk_level, risk_score, recommended_action, headline_vi, explanation_vi,
+                reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
+                total_latency_ms, created_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+            ON CONFLICT (scan_id) DO NOTHING",
+        )
+        .bind(report.scan_id)
+        .bind(&report.schema_version)
+        .bind(client_id)
+        .bind(channel_to_db(report.channel))
+        .bind(&report.target_preview)
+        .bind(risk_to_db(report.risk_level))
+        .bind(i16::from(report.risk_score))
+        .bind(action_to_db(report.recommended_action))
+        .bind(&report.headline_vi)
+        .bind(&report.explanation_vi)
+        .bind(reasons_json)
+        .bind(questions_json)
+        .bind(&report.shareable_summary_vi)
+        .bind(findings_json)
+        .bind(i32::try_from(report.total_latency_ms).unwrap_or(i32::MAX))
+        .bind(report.created_at)
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
 
-        let mut mem = self.memory.write().await;
-        if mem.scans.len() >= MAX_MEMORY_SCANS {
-            mem.scans.pop_back();
-        }
-        mem.scans.push_front((client_id, report.clone()));
         Ok(())
     }
 
     pub async fn get_scan(&self, scan_id: Uuid) -> Result<Option<ScanReport>, IntelError> {
-        if let Some(pool) = &self.db {
-            let row = sqlx::query(
-                "SELECT scan_id, schema_version, channel, target_preview, risk_level,
-                        risk_score, recommended_action, headline_vi, explanation_vi,
-                        reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
-                        total_latency_ms, created_at
-                 FROM scans WHERE scan_id = $1",
-            )
-            .bind(scan_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| IntelError::Database(e.to_string()))?;
+        let pool = self.require_pool()?;
+        let row = sqlx::query(
+            "SELECT scan_id, schema_version, channel, target_preview, risk_level,
+                    risk_score, recommended_action, headline_vi, explanation_vi,
+                    reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
+                    total_latency_ms, created_at
+             FROM scans WHERE scan_id = $1",
+        )
+        .bind(scan_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
-            return row.map(|r| decode_scan_row(&r)).transpose();
-        }
-
-        let mem = self.memory.read().await;
-        Ok(mem
-            .scans
-            .iter()
-            .find(|(_, r)| r.scan_id == scan_id)
-            .map(|(_, r)| r.clone()))
+        row.map(|r| decode_scan_row(&r)).transpose()
     }
 
     pub async fn list_scans(
@@ -170,166 +138,65 @@ impl IntelStore {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedResult<ScanReport>, IntelError> {
-        if let Some(pool) = &self.db {
-            let channel_filter = query.channel.map(channel_to_db);
-            let risk_filter = query.risk_level.map(risk_to_db);
-            let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
+        let pool = self.require_pool()?;
+        let channel_filter = query.channel.map(channel_to_db);
+        let risk_filter = query.risk_level.map(risk_to_db);
+        let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
 
-            let total_items: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*)::BIGINT FROM scans
-                 WHERE ($1::TEXT IS NULL OR channel = $1)
-                   AND ($2::TEXT IS NULL OR risk_level = $2)
-                   AND ($3::UUID IS NULL OR client_id = $3)",
-            )
-            .bind(channel_filter)
-            .bind(risk_filter)
-            .bind(query.client_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| IntelError::Database(e.to_string()))?;
+        let total_items: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM scans
+             WHERE ($1::TEXT IS NULL OR channel = $1)
+               AND ($2::TEXT IS NULL OR risk_level = $2)
+               AND ($3::UUID IS NULL OR client_id = $3)",
+        )
+        .bind(channel_filter)
+        .bind(risk_filter)
+        .bind(query.client_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
 
-            let rows = sqlx::query(
-                "SELECT scan_id, schema_version, channel, target_preview, risk_level,
-                        risk_score, recommended_action, headline_vi, explanation_vi,
-                        reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
-                        total_latency_ms, created_at
-                 FROM scans
-                 WHERE ($1::TEXT IS NULL OR channel = $1)
-                   AND ($2::TEXT IS NULL OR risk_level = $2)
-                   AND ($3::UUID IS NULL OR client_id = $3)
-                 ORDER BY created_at DESC
-                 LIMIT $4 OFFSET $5",
-            )
-            .bind(channel_filter)
-            .bind(risk_filter)
-            .bind(query.client_id)
-            .bind(i64::from(page_size))
-            .bind(offset)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| IntelError::Database(e.to_string()))?;
+        let rows = sqlx::query(
+            "SELECT scan_id, schema_version, channel, target_preview, risk_level,
+                    risk_score, recommended_action, headline_vi, explanation_vi,
+                    reasons_vi, verify_questions, shareable_summary_vi, agent_findings,
+                    total_latency_ms, created_at
+             FROM scans
+             WHERE ($1::TEXT IS NULL OR channel = $1)
+               AND ($2::TEXT IS NULL OR risk_level = $2)
+               AND ($3::UUID IS NULL OR client_id = $3)
+             ORDER BY created_at DESC
+             LIMIT $4 OFFSET $5",
+        )
+        .bind(channel_filter)
+        .bind(risk_filter)
+        .bind(query.client_id)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
 
-            let mut data = Vec::with_capacity(rows.len());
-            for r in &rows {
-                data.push(decode_scan_row(r)?);
-            }
-            let total_u64 = u64::try_from(total_items.max(0)).unwrap_or(0);
-            return Ok(PaginatedResult {
-                data,
-                pagination: PaginationMeta::from_totals(page, page_size, total_u64),
-            });
+        let mut data = Vec::with_capacity(rows.len());
+        for r in &rows {
+            data.push(decode_scan_row(r)?);
         }
-
-        let mem = self.memory.read().await;
-        let filtered: Vec<ScanReport> = mem
-            .scans
-            .iter()
-            .filter(|(cid, report)| {
-                query.channel.is_none_or(|c| report.channel == c)
-                    && query.risk_level.is_none_or(|r| report.risk_level == r)
-                    && query.client_id.is_none_or(|id| *cid == Some(id))
-            })
-            .map(|(_, r)| r.clone())
-            .collect();
-
-        let total_items = u64::try_from(filtered.len()).unwrap_or(0);
-        let start = usize::try_from(page.saturating_sub(1))
-            .unwrap_or(0)
-            .saturating_mul(usize::try_from(page_size).unwrap_or(20));
-        let limit = usize::try_from(page_size).unwrap_or(20);
-        let data = filtered.into_iter().skip(start).take(limit).collect();
-
+        let total_u64 = u64::try_from(total_items.max(0)).unwrap_or(0);
         Ok(PaginatedResult {
             data,
-            pagination: PaginationMeta::from_totals(page, page_size, total_items),
+            pagination: PaginationMeta::from_totals(page, page_size, total_u64),
         })
     }
 
-    /// Atomically claims `idempotency_key`, replays identical payloads (`replayed: true`),
-    /// and rejects reused keys with mismatched payloads (`IntelError::IdempotencyKeyReused`).
     pub async fn submit_feedback(
         &self,
         req: &FeedbackRequest,
         idempotency_key: &str,
     ) -> Result<SubmissionOutcome, IntelError> {
+        let pool = self.require_pool()?;
         let request_hash = compute_feedback_hash(req);
-
-        if let Some(pool) = &self.db {
-            return self
-                .submit_feedback_pg(pool, req, idempotency_key, &request_hash)
-                .await;
-        }
-
-        let mut mem = self.memory.write().await;
-        if let Some(existing) = mem.feedback_by_key.get(idempotency_key) {
-            if existing.request_hash == request_hash {
-                let mut replayed = existing.response.clone();
-                replayed.replayed = true;
-                return Ok(SubmissionOutcome {
-                    response: replayed,
-                    replayed: true,
-                });
-            }
-            return Err(IntelError::IdempotencyKeyReused);
-        }
-
-        let Some(scan) = mem
-            .scans
-            .iter()
-            .find(|(_, s)| s.scan_id == req.scan_id)
-            .map(|(_, s)| s.clone())
-        else {
-            return Err(IntelError::ScanNotFound);
-        };
-
-        let response = FeedbackResponse {
-            feedback_id: Uuid::new_v4(),
-            scan_id: req.scan_id,
-            verdict: req.verdict,
-            created_at: Utc::now(),
-            replayed: false,
-        };
-        let indicator_host = extract_host_from_preview(&scan.target_preview);
-        mem.feedback_by_key.insert(
-            idempotency_key.to_owned(),
-            StoredFeedback {
-                response: response.clone(),
-                request_hash,
-                channel: scan.channel,
-                indicator_host: indicator_host.clone(),
-                client_id: req.client_id,
-            },
-        );
-
-        let (tp, fp) = mem
-            .feedback_by_key
-            .values()
-            .filter(|f| f.channel == scan.channel)
-            .fold((0_u64, 0_u64), |(tp, fp), f| match f.response.verdict {
-                FeedbackVerdict::TruePositive => (tp + 1, fp),
-                FeedbackVerdict::FalsePositive => (tp, fp + 1),
-            });
-        self.thresholds
-            .update_channel(scan.channel, compute_adjusted_thresholds(tp, fp));
-
-        if let Some(host) = indicator_host {
-            promote_community_threat_memory(&mut mem, &host, req.verdict);
-        }
-
-        Ok(SubmissionOutcome {
-            response,
-            replayed: false,
-        })
-    }
-
-    async fn submit_feedback_pg(
-        &self,
-        pool: &PgPool,
-        req: &FeedbackRequest,
-        idempotency_key: &str,
-        request_hash: &str,
-    ) -> Result<SubmissionOutcome, IntelError> {
         let feedback_id = Uuid::new_v4();
+
         let inserted = sqlx::query(
             "INSERT INTO feedback (
                 feedback_id, scan_id, client_id, verdict, note, idempotency_key, request_hash
@@ -343,7 +210,7 @@ impl IntelStore {
         .bind(verdict_to_db(req.verdict))
         .bind(req.note.as_deref())
         .bind(idempotency_key)
-        .bind(request_hash)
+        .bind(&request_hash)
         .fetch_optional(pool)
         .await;
 
@@ -489,115 +356,48 @@ impl IntelStore {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedResult<ThreatEntry>, IntelError> {
-        if let Some(pool) = &self.db {
-            let kind_filter = query.list_kind.map(list_kind_to_db);
-            let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
+        let pool = self.require_pool()?;
+        let kind_filter = query.list_kind.map(list_kind_to_db);
+        let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
 
-            let total_items: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*)::BIGINT FROM threats
-                 WHERE ($1::TEXT IS NULL OR list_kind = $1)
-                   AND ($2::TIMESTAMPTZ IS NULL OR updated_at > $2)",
-            )
-            .bind(kind_filter)
-            .bind(query.updated_after)
-            .fetch_one(pool)
-            .await
-            .map_err(db_err)?;
+        let total_items: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM threats
+             WHERE ($1::TEXT IS NULL OR list_kind = $1)
+               AND ($2::TIMESTAMPTZ IS NULL OR updated_at > $2)",
+        )
+        .bind(kind_filter)
+        .bind(query.updated_after)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
 
-            let rows = sqlx::query(
-                "SELECT threat_id, list_kind, indicator_type, indicator_value,
-                        reason_vi, confidence, updated_at, is_active
-                 FROM threats
-                 WHERE ($1::TEXT IS NULL OR list_kind = $1)
-                   AND ($2::TIMESTAMPTZ IS NULL OR updated_at > $2)
-                 ORDER BY updated_at ASC, threat_id ASC
-                 LIMIT $3 OFFSET $4",
-            )
-            .bind(kind_filter)
-            .bind(query.updated_after)
-            .bind(i64::from(page_size))
-            .bind(offset)
-            .fetch_all(pool)
-            .await
-            .map_err(db_err)?;
+        let rows = sqlx::query(
+            "SELECT threat_id, list_kind, indicator_type, indicator_value,
+                    reason_vi, confidence, updated_at, is_active
+             FROM threats
+             WHERE ($1::TEXT IS NULL OR list_kind = $1)
+               AND ($2::TIMESTAMPTZ IS NULL OR updated_at > $2)
+             ORDER BY updated_at ASC, threat_id ASC
+             LIMIT $3 OFFSET $4",
+        )
+        .bind(kind_filter)
+        .bind(query.updated_after)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
 
-            let mut data = Vec::with_capacity(rows.len());
-            for row in &rows {
-                data.push(decode_threat_row(row)?);
-            }
-            let total_u64 = u64::try_from(total_items.max(0)).unwrap_or(0);
-            return Ok(PaginatedResult {
-                data,
-                pagination: PaginationMeta::from_totals(page, page_size, total_u64),
-            });
+        let mut data = Vec::with_capacity(rows.len());
+        for row in &rows {
+            data.push(decode_threat_row(row)?);
         }
-
-        let mem = self.memory.read().await;
-        let mut filtered: Vec<ThreatEntry> = mem
-            .threats
-            .iter()
-            .filter(|t| {
-                query.list_kind.is_none_or(|k| t.list_kind == k)
-                    && query.updated_after.is_none_or(|ts| t.updated_at > ts)
-            })
-            .cloned()
-            .collect();
-        filtered.sort_by_key(|t| (t.updated_at, t.threat_id));
-
-        let total_items = u64::try_from(filtered.len()).unwrap_or(0);
-        let start = usize::try_from(page.saturating_sub(1))
-            .unwrap_or(0)
-            .saturating_mul(usize::try_from(page_size).unwrap_or(20));
-        let limit = usize::try_from(page_size).unwrap_or(20);
-        let data = filtered.into_iter().skip(start).take(limit).collect();
-
+        let total_u64 = u64::try_from(total_items.max(0)).unwrap_or(0);
         Ok(PaginatedResult {
             data,
-            pagination: PaginationMeta::from_totals(page, page_size, total_items),
+            pagination: PaginationMeta::from_totals(page, page_size, total_u64),
         })
     }
-}
-
-fn promote_community_threat_memory(mem: &mut MemoryState, host: &str, verdict: FeedbackVerdict) {
-    if verdict == FeedbackVerdict::TruePositive && is_protected_official(host) {
-        return;
-    }
-    let distinct_clients: HashSet<Uuid> = mem
-        .feedback_by_key
-        .values()
-        .filter(|f| f.response.verdict == verdict && f.indicator_host.as_deref() == Some(host))
-        .filter_map(|f| f.client_id)
-        .collect();
-
-    if distinct_clients.len() < COMMUNITY_QUORUM_MIN_CLIENTS {
-        return;
-    }
-
-    let list_kind = match verdict {
-        FeedbackVerdict::TruePositive => ThreatListKind::Blacklist,
-        FeedbackVerdict::FalsePositive => ThreatListKind::Whitelist,
-    };
-
-    if let Some(existing) = mem.threats.iter_mut().find(|t| {
-        t.list_kind == list_kind
-            && t.indicator_type == ThreatIndicatorType::Domain
-            && t.indicator_value == host
-    }) {
-        existing.updated_at = Utc::now();
-        existing.is_active = true;
-        return;
-    }
-
-    mem.threats.push(ThreatEntry {
-        threat_id: Uuid::new_v4(),
-        list_kind,
-        indicator_type: ThreatIndicatorType::Domain,
-        indicator_value: host.to_owned(),
-        reason_vi: Some("Tổng hợp từ phản hồi đồng thuận của cộng đồng Vergil.".to_owned()),
-        confidence: 0.88,
-        updated_at: Utc::now(),
-        is_active: true,
-    });
 }
 
 fn compute_feedback_hash(req: &FeedbackRequest) -> String {

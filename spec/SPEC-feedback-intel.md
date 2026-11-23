@@ -115,6 +115,6 @@ crates/feedback-intel/
 - Giao diện quản trị duyệt thủ công community threats (Admin Portal): để V2.
 - Distributed cache Redis cho danh sách threats: để V2 (V1 dùng PostgreSQL index + in-memory cache ngắn hạn trên backend).
 
-## Open Questions
+## Resolved Decisions
 
-1. Khi chưa cấu hình `DATABASE_URL` trong chế độ chạy demo nhanh, bạn muốn `GET /api/v1/scans` trả lỗi `503 SERVICE_UNAVAILABLE` rõ ràng hay dùng bộ nhớ tạm (in-memory ring buffer) để Web Demo vẫn xem được lịch sử trong phiên?
+1. Khi chưa cấu hình `DATABASE_URL`, các endpoint lưu trữ (`GET /api/v1/scans`, `GET /api/v1/scans/{id}`, `POST /api/v1/feedback`, `GET /api/v1/threats`) trả lỗi rõ ràng `503 SERVICE_UNAVAILABLE` (`IntelError::DatabaseNotConfigured`), không dùng bộ nhớ tạm ẩn (no silent in-memory fallback).

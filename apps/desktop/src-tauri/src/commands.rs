@@ -176,12 +176,6 @@ pub async fn submit_feedback(
 }
 
 #[tauri::command]
-pub fn get_monthly_stats() -> MonthlyStats {
-    MonthlyStats {
-        month: "2026-11".to_owned(),
-        total_blocked: 0,
-        web_blocked: 0,
-        chat_blocked: 0,
-        file_blocked: 0,
-    }
+pub fn get_monthly_stats() -> Result<MonthlyStats, String> {
+    Err("Monthly statistics are not yet implemented (desktop-watcher US-27)".to_owned())
 }

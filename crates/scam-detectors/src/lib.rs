@@ -69,5 +69,5 @@ pub fn build_orchestrator(
     ];
     let explainer: Arc<dyn ExplainerAgent> = Arc::new(LlmExplainerAgent::new(providers));
 
-    Orchestrator::new(specialists, Some(explainer), budgets).with_threshold_provider(thresholds)
+    Orchestrator::new(specialists, explainer, budgets).with_threshold_provider(thresholds)
 }

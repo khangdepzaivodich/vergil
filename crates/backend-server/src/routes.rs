@@ -4,6 +4,7 @@ use crate::middleware::{
     RequestContext, HEADER_API_KEY, HEADER_ENTRY_POINT, HEADER_REQUEST_ID,
 };
 use crate::state::AppState;
+use agent_harness::HarnessError;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -149,18 +150,18 @@ async fn create_scan(
         .validate()
         .map_err(|details| AppError::validation(ctx.request_id, details))?;
 
-    let report = state.orchestrator.analyze(&payload).await;
-    if let Err(err) = state
-        .intel_store
-        .save_scan(&report, payload.client_id)
+    let report = state
+        .orchestrator
+        .analyze(&payload)
         .await
-    {
-        tracing::warn!(
-            event = "scan_persist_failed",
-            request_id = %ctx.request_id,
-            error = %err,
-            "failed to persist scan report; returning analysis result anyway"
-        );
+        .map_err(|err| map_harness_error(err, ctx.request_id))?;
+
+    if state.db_pool.is_some() {
+        state
+            .intel_store
+            .save_scan(&report, payload.client_id)
+            .await
+            .map_err(|err| map_intel_error(err, ctx.request_id))?;
     }
     Ok(Json(report))
 }
@@ -313,8 +314,47 @@ async fn test_provider_connection(
     Ok(Json(result))
 }
 
+fn map_harness_error(err: HarnessError, request_id: Uuid) -> AppError {
+    match err {
+        HarnessError::Config(msg) => AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiErrorCode::ServiceUnavailable,
+            format!("AI provider is not configured: {msg}"),
+            request_id,
+        ),
+        HarnessError::Timeout(_) => AppError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ApiErrorCode::AgentTimeout,
+            "AI analysis exceeded time budget",
+            request_id,
+        ),
+        HarnessError::RateLimited => AppError::rate_limited(request_id, 5),
+        HarnessError::CircuitOpen => AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiErrorCode::ServiceUnavailable,
+            "AI provider circuit breaker is open due to upstream failures",
+            request_id,
+        ),
+        HarnessError::InvalidJson(_)
+        | HarnessError::SchemaViolation(_)
+        | HarnessError::Provider { .. }
+        | HarnessError::DisallowedCliBinary(_) => AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiErrorCode::ServiceUnavailable,
+            format!("AI provider failed: {err}"),
+            request_id,
+        ),
+    }
+}
+
 fn map_intel_error(err: IntelError, request_id: Uuid) -> AppError {
     match err {
+        IntelError::DatabaseNotConfigured => AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiErrorCode::ServiceUnavailable,
+            "PostgreSQL database is not configured",
+            request_id,
+        ),
         IntelError::ScanNotFound => AppError::new(
             StatusCode::NOT_FOUND,
             ApiErrorCode::NotFound,

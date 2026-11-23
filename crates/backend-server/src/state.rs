@@ -1,7 +1,7 @@
 use crate::config::ServerConfig;
 use crate::metrics::init_prometheus_handle;
 use crate::rate_limit::RateLimiter;
-use agent_harness::{HarnessConfig, Orchestrator, ProviderManager};
+use agent_harness::{HarnessConfig, HarnessError, Orchestrator, ProviderManager};
 use feedback_intel::IntelStore;
 use metrics_exporter_prometheus::PrometheusHandle;
 use scam_detectors::{build_orchestrator, DetectorConfig};
@@ -63,20 +63,18 @@ pub struct AppState {
 }
 
 impl AppState {
-    #[must_use]
-    pub fn new(config: ServerConfig, db_pool: Option<PgPool>) -> Self {
-        let harness_cfg = HarnessConfig::from_env().unwrap_or_default();
+    pub fn new(config: ServerConfig, db_pool: Option<PgPool>) -> Result<Self, HarnessError> {
+        let harness_cfg = HarnessConfig::from_env()?;
         let detector_cfg = DetectorConfig::from_env();
         Self::with_harness(config, db_pool, harness_cfg, detector_cfg)
     }
 
-    #[must_use]
     pub fn with_harness(
         config: ServerConfig,
         db_pool: Option<PgPool>,
         harness_cfg: HarnessConfig,
         detector_cfg: DetectorConfig,
-    ) -> Self {
+    ) -> Result<Self, HarnessError> {
         let rate_limiter = Arc::new(RateLimiter::new(
             config.rate_limit_requests_per_minute,
             config.rate_limit_burst,
@@ -88,11 +86,7 @@ impl AppState {
         };
 
         let budgets = harness_cfg.budgets;
-        let providers = Arc::new(
-            ProviderManager::new(harness_cfg)
-                .or_else(|_| ProviderManager::new(HarnessConfig::default()))
-                .unwrap_or_else(|_| unreachable_fallback_provider()),
-        );
+        let providers = Arc::new(ProviderManager::new(harness_cfg)?);
         let intel_store = Arc::new(IntelStore::new(db_pool.clone()));
         let orchestrator = Arc::new(build_orchestrator(
             Arc::clone(&providers),
@@ -101,7 +95,7 @@ impl AppState {
             detector_cfg,
         ));
 
-        Self {
+        Ok(Self {
             config: Arc::new(config),
             db_pool,
             rate_limiter,
@@ -110,7 +104,7 @@ impl AppState {
             intel_store,
             orchestrator,
             started_at: Instant::now(),
-        }
+        })
     }
 
     pub async fn check_db_status(&self) -> DbStatus {
@@ -122,16 +116,5 @@ impl AppState {
             Ok(Ok(_)) => DbStatus::Connected,
             Ok(Err(_)) | Err(_) => DbStatus::Disconnected,
         }
-    }
-}
-
-fn unreachable_fallback_provider() -> ProviderManager {
-    // HarnessConfig::default() only uses OpenAiCompatibleProvider with default reqwest::Client,
-    // which cannot fail in normal environments. Kept explicit to satisfy deny(unwrap_used/expect_used).
-    loop {
-        if let Ok(mgr) = ProviderManager::new(HarnessConfig::default()) {
-            return mgr;
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }

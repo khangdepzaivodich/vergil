@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let addr = config.socket_addr()?;
-    let state = AppState::new(config, db_pool.clone());
+    let state = AppState::new(config, db_pool.clone())?;
     let router = build_router(state);
 
     let listener = TcpListener::bind(addr).await?;

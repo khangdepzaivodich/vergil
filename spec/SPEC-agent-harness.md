@@ -15,7 +15,7 @@ Xây dựng lõi điều phối Multi-Agent (`crates/agent-harness`) chịu trá
 1. Hỗ trợ **đa backend AI** qua trait `LlmProvider`:
    - **`OpenAiCompatibleProvider` (mặc định cho production):** gọi chuẩn `/v1/chat/completions` (hỗ trợ cả text và vision multimodal) với cấu hình `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_API_KEY`, `OPENAI_COMPAT_MODEL`, `OPENAI_COMPAT_VISION_MODEL` qua biến môi trường để Khang tự điền sau, đảm bảo độ trễ `< 4s`.
    - **`CliHarnessProvider` (tùy chọn mở rộng):** cho phép đấu nối tới các agent harness dạng CLI như `claude`, `codex`, `antigravity` qua `tokio::process::Command` bằng mảng tham số tường minh (tuyệt đối không dùng shell string). Ghi nhận rõ giới hạn độ trễ khởi chạy tiến trình CLI có thể vượt ngưỡng `< 4s`, phù hợp cho chế độ dev, benchmark hoặc đánh giá sâu.
-2. **Cam kết độ trễ cứng (`US-20`):** Toàn bộ pipeline song song phải hoàn tất dưới `4000ms` (ngân sách nội bộ `3600ms` để chừa `400ms` cho HTTP/DB overhead). Nếu một specialist agent timeout, pipeline không được fail toàn bộ mà đánh dấu `timedOut: true` và tổng hợp trên các kết quả còn lại; nếu `Explainer` timeout, sử dụng bộ sinh giải thích tiếng Việt tất định (deterministic fallback) để người dùng luôn nhận được cảnh báo kịp thời.
+2. **Cam kết độ trễ cứng (`US-20`):** Toàn bộ pipeline song song phải hoàn tất dưới `4000ms` (ngân sách nội bộ `3600ms` để chừa `400ms` cho HTTP/DB overhead). Nếu một specialist agent timeout, pipeline đánh dấu `timedOut: true` và tổng hợp trên các kết quả còn lại; nếu `Explainer` chưa cấu hình provider, lỗi hoặc timeout, `Orchestrator::analyze` trả về `Err(HarnessError)` rõ ràng để tầng HTTP map sang `503 SERVICE_UNAVAILABLE` / `504 AGENT_TIMEOUT` (tuyệt đối không tự bịa lời giải thích giả hay fallback hardcode).
 
 ## Tech Stack
 
@@ -93,7 +93,7 @@ Request arrives (T = 0ms)
   │     └── FormVisualAgent   (budget: 2200ms)
   ├── [T <= 2250ms] Deterministic Rule + AI Risk Fusion (US-23)
   └── [T <= 3500ms] ExplainerAgent (budget: min(1200ms, remaining_budget))
-        └── On timeout/error: deterministic Vietnamese explainer fallback (< 5ms)
+        └── On timeout/error/unconfigured: propagate HarnessError honestly (503/504)
 Total guaranteed response <= 3600ms (< 4000ms SLA)
 ```
 
@@ -159,7 +159,7 @@ Tuân thủ `[workspace.lints]`: cấm `unsafe`, `unwrap`, `expect`, `panic`, `d
 - **Orchestrator latency tests (`orchestrator_tests.rs`):**
   - 3 fake specialist agents mỗi agent mất `800ms` chạy song song phải hoàn tất tổng `< 1500ms` (chứng minh chạy song song thật, không tuần tự `2400ms`).
   - 1 agent treo `5000ms` bị cắt tại `2200ms` (`timedOut: true`), pipeline vẫn trả `ScanReport` hoàn chỉnh `< 3600ms`.
-  - Explainer lỗi/timeout vẫn trả cảnh báo tiếng Việt hợp lệ từ deterministic fallback.
+  - Explainer lỗi/timeout trả `Err(HarnessError)` rõ ràng thay vì tự sinh fallback giả.
 
 ## Boundaries
 
@@ -171,7 +171,7 @@ Tuân thủ `[workspace.lints]`: cấm `unsafe`, `unwrap`, `expect`, `panic`, `d
 
 1. `OpenAiCompatibleProvider` gửi đúng payload text/vision tới mọi endpoint chuẩn OpenAI-compatible (cấu hình hoàn toàn qua env) và pass 100% wiremock tests.
 2. `CliHarnessProvider` hỗ trợ `claude`, `codex`, `antigravity` an toàn không shell injection và tự kill khi timeout.
-3. `Orchestrator` chạy song song 3 specialist agents + Explainer (có fallback tất định) hoàn tất `< 4000ms` ngay cả khi 1 agent treo.
+3. `Orchestrator` chạy song song 3 specialist agents + Explainer hoàn tất `< 4000ms` ngay cả khi 1 specialist agent treo, và trả lỗi `HarnessError` rõ ràng nếu `Explainer` lỗi/timeout/chưa cấu hình.
 4. `cargo clippy -p agent-harness --all-targets -- -D warnings` và `cargo test -p agent-harness` pass 100% với 0 warning.
 
 ## Out of Scope (Deferred)
@@ -180,6 +180,6 @@ Tuân thủ `[workspace.lints]`: cấm `unsafe`, `unwrap`, `expect`, `panic`, `d
 - Lưu lịch sử/ngưỡng vào PostgreSQL: thuộc `SPEC-feedback-intel.md`.
 - Streaming SSE từng token ra UI: để V2 (V1 trả JSON hoàn chỉnh `< 4s` để Desktop kích hoạt Overlay tức thì).
 
-## Open Questions
+## Resolved Decisions
 
-1. Khi dùng `CliHarnessProvider` (`claude`/`codex`/`antigravity`), bạn muốn bật nó như tùy chọn cấu hình qua `LLM_PROVIDER=cli_claude|cli_codex|cli_antigravity`, hay muốn cấu hình theo từng agent riêng lẻ (ví dụ Domain dùng rule+API nhanh, Explainer dùng CLI)?
+1. Hỗ trợ cả cấu hình `defaultProvider` (`OPENAI_COMPATIBLE`, `CLI_CLAUDE`, `CLI_CODEX`, `CLI_ANTIGRAVITY`) lẫn `agentOverrides` theo từng `AgentKind` qua `GET/PUT /api/v1/providers` và `POST /api/v1/providers/test`.

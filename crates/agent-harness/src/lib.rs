@@ -27,7 +27,7 @@ pub use guardrails::{
     extract_json_value, parse_typed_json, validate_agent_finding_bounds, wrap_untrusted,
     MAX_PROMPT_CHARS,
 };
-pub use orchestrator::{fallback_explain, Orchestrator};
+pub use orchestrator::Orchestrator;
 pub use provider::{
     from_provider_dto, is_binary_available, to_provider_dto, CliHarnessKind, CliHarnessProvider,
     LlmImage, LlmJsonResponse, LlmProvider, LlmRequest, OpenAiCompatibleProvider, ProviderManager,
