@@ -46,11 +46,11 @@ export function Sidebar({ activeTab, onSelectTab }: Props) {
         title={collapsed ? label : undefined}
         aria-current={active ? "page" : undefined}
         onClick={() => onSelectTab(id)}
-        className={`relative z-10 flex w-full items-center gap-3.5 rounded-md px-3 py-2.5 text-[14px] font-medium transition-colors ${
+        className={`relative z-10 flex w-full items-center gap-3.5 rounded-md px-3.5 py-3 text-[15px] font-medium transition-colors ${
           active ? "nav-item-text-active" : "nav-item-idle"
         } ${collapsed ? "justify-center px-0" : ""}`}
       >
-        <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+        <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
         {!collapsed && <span className="truncate">{label}</span>}
       </button>
     );
@@ -74,7 +74,7 @@ export function Sidebar({ activeTab, onSelectTab }: Props) {
         {!collapsed && (
           <div className="flex items-center gap-2">
             <img src={appIcon} alt="Vergil" className="h-6 w-6 rounded-md object-contain" />
-            <span className="text-[14px] font-semibold tracking-tight text-zinc-900 lg:text-[15px]">
+            <span className="text-[15px] font-semibold tracking-tight text-zinc-900 lg:text-[16px]">
               Vergil
             </span>
           </div>
