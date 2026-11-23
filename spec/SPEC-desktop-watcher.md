@@ -11,7 +11,9 @@ Xây dựng nhân native Windows bằng Rust trong ứng dụng **Tauri v2** (`a
 
 **Các năng lực lõi cần giao ở V1 (MVP):**
 1. **System Tray & Điều khiển nhanh (`US-01`, `US-13`):** Biểu tượng khay hệ thống hiển thị trạng thái Đang bảo vệ / Tạm tắt, menu bật/tắt 1 click, mở Dashboard, thoát an toàn, hỗ trợ khởi chạy cùng Windows.
-2. **Bắt URL trình duyệt thời gian thực (`US-01`, mở rộng `US-25`):** Dùng Windows UI Automation (UIA) đọc thanh địa chỉ của trình duyệt đang active (Chrome, Edge, Cốc Cốc, Firefox), có debounce (`300ms`) và cache chống quét trùng cùng 1 URL.
+2. **Bắt URL trình duyệt thời gian thực + Lớp lọc System 1 (`US-01`, `US-25`, `US-26`):**
+   - Dùng `x-win` kết hợp Windows UI Automation (`uiautomation`) trên OS thread riêng đọc cửa sổ trình duyệt đang active (Chrome, Edge, Cốc Cốc, Brave, Firefox, Opera) và trích URL thanh địa chỉ độc lập ngôn ngữ hệ thống, có debounce (`400ms`) và cache TTL (`5 phút`) chống quét trùng cùng 1 URL.
+   - Gửi `(url, windowTitle, browserName)` qua lớp lọc 2 bước `POST /api/v1/triage` (tầng lọc local/whitelist cộng đồng + mô hình quyết định **Laya System 1** `/v1/systemone`) để quyết định trang nào thực sự cần quét. Chỉ khi `shouldScan == true` mới gọi `POST /api/v1/scans` (đính kèm `activeRemoteTools` dò qua `sysinfo`), đồng thời phát sự kiện `vergil://browser-activity` và `vergil://scan-completed` ra giao diện Desktop theo thời gian thực.
 3. **Can thiệp Always-on-top Overlay (`US-04`):** Khi `ScanReport.recommendedAction == OVERLAY_BLOCK` (ở chế độ `STRICT_GUARD`), bật cửa sổ Overlay phủ đè lên trình duyệt trước khi người dùng nhập OTP/thẻ; hỗ trợ `resolve_alert`: `CLOSE_AND_BLOCK` (gửi `Ctrl+W` an toàn tới đúng cửa sổ trình duyệt vừa phát hiện + chặn tạm domain cục bộ), `CONTINUE_ANYWAY` (tạm cho qua domain trong 15 phút), `DISMISS`.
 4. **Quét nhanh Zalo PC / WhatsApp qua Clipboard & `Alt+Q` (`US-28`):**
    - Lắng nghe sự kiện copy clipboard trên Windows (chỉ kích hoạt quét khi nội dung chứa URL hoặc từ khóa/mẫu nghi ngờ để tránh làm phiền khi người dùng copy văn bản làm việc thông thường).

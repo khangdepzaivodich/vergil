@@ -116,10 +116,24 @@ Total guaranteed response <= 3600ms (< 4000ms SLA)
 
 ### 4. Runtime Provider & External Harness Connection Management (BYOK)
 - Backend cung cấp API quản lý kết nối AI & Agent Harness (không yêu cầu khởi động lại server, không bao giờ trả `apiKey` thô ra response hoặc log):
-  - `GET /api/v1/providers`: Trả `ProviderSettingsResponse` gồm `defaultProvider`, `agentOverrides`, thông tin `openaiCompat` đã che khóa (`hasApiKey`, `apiKeyHint`), và danh sách khả dụng `cliHarnesses` (`claude`, `codex`, `antigravity` tự dò trên PATH).
-  - `PUT /api/v1/providers`: Cập nhật cấu hình `OpenAI-compatible` (`baseUrl`, `apiKey`, `model`, `visionModel`) hoặc đổi `defaultProvider` / `agentOverrides` sang `CLI_CLAUDE`, `CLI_CODEX`, `CLI_ANTIGRAVITY` và hot-swap `ProviderRegistry` nguyên tử.
-  - `POST /api/v1/providers/test`: Kiểm tra kết nối trực tiếp tới provider đang chọn (gửi ping JSON tối giản hoặc xác minh tiến trình CLI allowlisted) và trả `TestProviderResponse { ok, provider, model, latencyMs, message }`.
+  - `GET /api/v1/providers`: Trả `ProviderSettingsResponse` gồm `defaultProvider`, `agentOverrides`, thông tin `openaiCompat` đã che khóa (`hasApiKey`, `apiKeyHint`), danh sách khả dụng `cliHarnesses` (`claude`, `codex`, `antigravity` tự dò trên PATH), và cấu hình bộ lọc **Laya System 1** (`layaTriage`: `enabled`, `baseUrl`, `model`, `threshold`, `hasApiKey`, `apiKeyHint`).
+  - `PUT /api/v1/providers`: Cập nhật cấu hình `OpenAI-compatible`, đổi `defaultProvider` / `agentOverrides`, hoặc cấu hình **Laya System 1** (`LAYA_BASE_URL`, `LAYA_MODEL`, `LAYA_SCAN_THRESHOLD`) và hot-swap nguyên tử.
+  - `POST /api/v1/providers/test`: Kiểm tra kết nối trực tiếp tới provider đang chọn (`OPENAI_COMPATIBLE`, `CLI_*`, hoặc `LAYA_SYSTEM_ONE` gọi `POST /v1/systemone`) và trả `TestProviderResponse { ok, provider, model, latencyMs, message }`.
 - Kiểm soát truy cập: bảo vệ bởi cờ `PROVIDER_ADMIN_ENABLED` (mặc định `true` cho local/desktop, tắt hoặc kết hợp `AUTH_MODE=api_key` trên public deployment).
+
+### 5. Lớp lọc System 1 trước khi gọi Multi-Agent (`LayaSystemOneClient` — `POST /api/v1/triage`)
+- Mục tiêu: Khi Desktop Watcher phát hiện người dùng mở tab trình duyệt mới theo thời gian thực, **không phải trang web nào cũng được đẩy qua 4 AI Agents nặng**. Tầng lọc 2 bước quyết định `shouldScan: bool` trong `< 150ms`:
+  1. **Tầng lọc tất định tức thì (`LOCAL_GATE` / `COMMUNITY_LIST`, `< 1ms`):**
+     - Bỏ qua URL nội bộ (`chrome://`, `edge://`, `about:`, `localhost`, IP mạng LAN riêng) → `SKIP_INTERNAL`.
+     - Chặn/quét ngay domain khớp danh sách đen cộng đồng (`US-22`) → `SCAN_COMMUNITY_BLACKLIST`.
+     - Bỏ qua domain chính thức đã xác thực hoặc danh sách trắng cộng đồng (`US-22`) → `SKIP_OFFICIAL_WHITELIST` / `SKIP_COMMUNITY_WHITELIST`.
+     - Quét ngay tên miền giả mạo (`detect_lookalike`), IP công khai trực tiếp, hoặc `http://` không mã hóa → `SCAN_LOOKALIKE`.
+  2. **Mô hình quyết định cục bộ System 1 mã nguồn mở (`LAYA_SYSTEM_ONE` — `POST {baseUrl}/v1/systemone`):**
+     - Tương thích giao thức chuẩn của open-source **Laya** (`convaiinnovations/laya`, `laya-serve`, `laya-rs`, `laya-system-one`).
+     - Gửi `state` (`url`, `host`, `title`, `browser`) cùng 2 câu hỏi có kiểu chặt: `needs_scam_scan` (`type: "noul"` → xác suất `0.0..=1.0`) và `site_category` (`type: "choice"` → `benign_routine` | `sensitive_transaction` | `suspicious_unknown`).
+     - Nếu `noul < threshold` và `choice == "benign_routine"` → `SKIP_LAYA_BENIGN` (`shouldScan = false`). Ngược lại → `SCAN_LAYA_SUSPICIOUS` (`shouldScan = true`).
+     - Khi Laya được bật (`enabled = true`) nhưng dịch vụ Laya không phản hồi hoặc lỗi JSON → trả lỗi `503 SERVICE_UNAVAILABLE` trung thực, không tự bịa kết quả giả.
+- `ThreatLookup` trait trong `agent-harness` cho phép `feedback-intel` cấp tra cứu danh sách đen/trắng cộng đồng vào cả tầng lọc `triage`, `DomainAgent` và `RiskFusionPolicy` mà không tạo phụ thuộc vòng.
 
 ## Code Style
 

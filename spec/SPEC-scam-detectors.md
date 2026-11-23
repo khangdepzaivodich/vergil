@@ -7,10 +7,10 @@
 
 Triển khai 4 agent phát hiện lừa đảo chuyên biệt cho bối cảnh Việt Nam (`crates/scam-detectors`) và đấu nối hoàn chỉnh vào endpoint `POST /api/v1/scans` của `crates/backend-server`:
 
-1. **Domain Agent (`US-10`, `US-16`, sau MVP `US-09`):** Phân tích URL, phát hiện tên miền giả mạo (lookalike/homograph/punycode/subdomain spoofing) đối chiếu bộ thương hiệu Việt Nam trọng yếu, kiểm tra tuổi domain (RDAP/WHOIS kèm cache TTL), kiểm tra chứng chỉ TLS/SSL, và phát hiện cloaking (V1.1).
-2. **Content Agent (`US-11`, `US-17` — Privacy-First):** Phân tích ngôn ngữ thao túng tâm lý tiếng Việt trên **nội dung trang web (`URL.pageTitle`, `URL.extractedText`) và văn bản trích từ file PDF (`FILE.extractedPdfText`)** (thúc giục chuyển khoản gấp, yêu cầu OTP/thẻ, giả danh công an/thuế/ngân hàng, dụ cài file `.apk`/app lạ). **Quyết định bảo mật riêng tư:** Không phân tích hay gửi nội dung đoạn chat cá nhân (`ScanInput::Chat.text`) lên LLM/backend; với payload `CHAT`, hệ thống chỉ kiểm tra các URL đính kèm (`extractedUrls`) qua `DomainAgent` hoặc ảnh giao diện/bill người dùng chủ động chụp (`imageBase64`) qua `FormVisualAgent`.
-3. **Form/Visual Agent (`US-12`, `US-18`):** Phát hiện form thu thập OTP/mật khẩu/số thẻ nguy hiểm từ `htmlSnippet` và phát hiện giao diện/biên lai chuyển khoản (bill) giả mạo ngân hàng/MoMo/Shopee từ ảnh chụp (`screenshotBase64`, `imageBase64`) bằng Vision model.
-4. **Explainer Agent (`US-19`):** Tổng hợp bằng chứng từ 3 agent trên, viết cảnh báo tiếng Việt dễ hiểu cho người dùng phổ thông (`headlineVi`, `explanationVi`, `reasonsVi`), tạo `shareableSummaryVi` sẵn sàng cho nút hỏi người thân (`US-05`), và sinh **1–2 câu hỏi kiểm chứng nhanh** (`verifyQuestions`) gắn sát kịch bản đang gặp.
+1. **Domain Agent (`US-10`, `US-16`, `US-22`, sau MVP `US-09`):** Phân tích URL, phát hiện tên miền giả mạo (lookalike/homograph/punycode/subdomain spoofing) đối chiếu bộ thương hiệu Việt Nam trọng yếu, đối chiếu danh sách đen/trắng cộng đồng (`ThreatLookup`), kiểm tra tuổi domain (RDAP kèm cache TTL 15 phút), kiểm tra chứng chỉ TLS/SSL trực tiếp (`TLS_CERTIFICATE_INVALID` khi `network_enrichment` bật), và phát hiện cloaking (V1.1).
+2. **Content & Chat Agent (`US-11`, `US-17`):** Phân tích ngôn ngữ thao túng tâm lý tiếng Việt bằng `LlmProvider` thật (tuyệt đối không giả lập bằng regex hardcode) trên **cả 3 nguồn**: nội dung trang web (`URL.pageTitle`, `URL.extractedText`), tin nhắn Zalo/WhatsApp (`CHAT.text`, `CHAT.sourceApp`), và văn bản trích từ file PDF (`FILE.extractedPdfText`), kèm tín hiệu ngữ cảnh có cấu trúc (`FILE.isDoubleExtension`, `URL.activeRemoteTools`). Mọi văn bản đều đi qua `redact_sensitive_text` để che mã OTP, số thẻ, token nhạy cảm trước khi gọi LLM và không bao giờ lưu văn bản thô vào PostgreSQL.
+3. **Form/Visual Agent (`US-12`, `US-18`):** Phát hiện form thu thập OTP/mật khẩu/số thẻ nguy hiểm từ `htmlSnippet` và phát hiện giao diện/biên lai chuyển khoản (bill) giả mạo ngân hàng/MoMo/Shopee từ ảnh chụp web (`screenshotBase64`) hoặc ảnh chụp khung chat (`imageBase64`) bằng Vision model qua `LlmProvider`.
+4. **Explainer Agent (`US-19`):** Tổng hợp bằng chứng từ 3 agent trên bằng `LlmProvider`, viết cảnh báo tiếng Việt dễ hiểu cho người dùng phổ thông (`headlineVi`, `explanationVi`, `reasonsVi`), tạo `shareableSummaryVi` sẵn sàng cho nút hỏi người thân (`US-05`), và sinh **1–2 câu hỏi kiểm chứng nhanh** (`verifyQuestions`) gắn sát kịch bản đang gặp. Khi provider chưa cấu hình/lỗi/timeout, trả lỗi trung thực qua `HarnessError` (`503`/`504`), không bịa câu giải thích fallback giả.
 
 ## Tech Stack
 
@@ -75,32 +75,29 @@ crates/scam-detectors/
   - Kiểm tra kết nối HTTPS/TLS (trang không dùng HTTPS hoặc cert lỗi/tự ký khi có từ khóa đăng nhập/ngân hàng → tăng điểm rủi ro).
   - Nếu RDAP/TLS timeout, giữ nguyên điểm từ tầng lookalike/URL mà không chặn pipeline.
 
-### 3. Content Agent (`US-11`, `US-17` — Privacy-First)
-- Áp dụng **chỉ** cho `URL.extracted_text`, `URL.page_title`, và `FILE.extracted_pdf_text` (kèm cờ `FILE.is_double_extension` và `URL.active_remote_tools`).
-- **Bảo vệ quyền riêng tư người dùng:** Bỏ qua hoàn toàn `CHAT.text` (không trích xuất, không lưu, không gửi nội dung tin nhắn cá nhân ra LLM). Nếu nhận `ScanInput::Chat`, chỉ để `DomainAgent` phân tích `extracted_urls` (nếu có) và `FormVisualAgent` phân tích `image_base64` (nếu người dùng chủ động chụp bill/giao diện).
-- **Tín hiệu rule-based tiếng Việt (chạy trước, `< 5ms`):**
-  - Nhóm `OTP_CARD_HARVEST`: yêu cầu đọc/gửi/nhập mã OTP, số thẻ, CVV, mật khẩu ngân hàng.
-  - Nhóm `URGENCY_COERCION`: "chuyển khoản gấp", "khóa tài khoản trong X phút", "lệnh bắt/triệu tập công an", "xác minh VNeID cấp tốc".
-  - Nhóm `MALICIOUS_APP_INSTALL`: dụ tải file `.apk`, "cài ứng dụng dịch vụ công/thuế", "tắt Play Protect".
-  - Nhóm `REMOTE_ACCESS_COMBO`: nếu `active_remote_tools` chứa `AnyDesk`/`UltraViewer`/`TeamViewer` kết hợp ngữ cảnh ngân hàng/ví → ép tối thiểu `HIGH`/`CRITICAL`.
-- **Tầng LLM (`LlmProvider`):** gửi văn bản đã che PII (`redact_sensitive_text`) với prompt tiếng Việt chuyên biệt phân tích thao túng tâm lý, trả JSON `AgentFinding` chuẩn; hợp nhất với tín hiệu rule-based.
+### 3. Content & Chat Agent (`US-11`, `US-17`)
+- Áp dụng cho cả 3 nguồn dữ liệu:
+  - `URL`: `page_title`, `extracted_text`, và ngữ cảnh hệ thống `active_remote_tools` (`REMOTE_ACCESS_BANK_COMBO`).
+  - `CHAT` (Zalo, WhatsApp, Telegram, Messenger): `text` và `source_app`.
+  - `FILE`: `extracted_pdf_text` và cờ cấu trúc `is_double_extension` (`DOUBLE_EXTENSION_EXECUTABLE`).
+- **Phân tích thuần LLM + Guardrails (không dùng regex hardcode giả AI):**
+  - Toàn bộ văn bản đi qua `guardrails::wrap_untrusted(...)` để che PII (`redact_sensitive_text`: ẩn OTP 6 số, số thẻ 16 số, Bearer token) và bọc thẻ chống prompt-injection trước khi gửi tới `LlmProvider`.
+  - Prompt hệ thống tiếng Việt hướng dẫn mô hình nhận diện thao túng tâm lý và trả về tín hiệu chuẩn (`OTP_CARD_HARVEST`, `URGENCY_COERCION`, `IMPERSONATION_AUTHORITY`, `MALICIOUS_APP_INSTALL`, `FAKE_PRIZE_OR_REFUND`) kèm `score`, `confidence`, `summaryVi`.
+  - Nếu `LlmProvider` lỗi hoặc chưa cấu hình, propagate lỗi trung thực (`HarnessError`), không âm thầm nuốt lỗi hay rơi về regex giả.
 
 ### 4. Form/Visual Agent (`US-12`, `US-18`)
-- **Phân tích HTML (`htmlSnippet`):** phát hiện `<input>` kiểu `password`, `otp`, `cvv`, `card`, `pin` hoặc form đăng nhập ngân hàng trên domain **không phải** `OFFICIAL_VERIFIED_DOMAIN`.
-- **Phân tích hình ảnh (`screenshotBase64`, `imageBase64`):** gửi qua `LlmProvider` với `OPENAI_COMPAT_VISION_MODEL` để phát hiện:
-  - Giao diện giả mạo trang đăng nhập ngân hàng/MoMo/Shopee.
-  - Biên lai chuyển khoản (bill) có dấu hiệu chỉnh sửa/giả mạo, ảnh QR dẫn tới trang thu thập thông tin.
-  - Nếu không có cả `htmlSnippet` lẫn ảnh → trả về kết quả không áp dụng ngay lập tức (`< 1ms`, không gọi LLM).
+- **Phân tích HTML (`htmlSnippet`) và hình ảnh (`screenshotBase64`, `imageBase64`):** gửi trực tiếp qua `LlmProvider` (bật `use_vision_model = true` khi có ảnh đính kèm) để phát hiện form thu thập OTP/mật khẩu/số thẻ trên domain lạ, giao diện giả mạo ngân hàng/MoMo/Shopee, và biên lai chuyển khoản (bill) chỉnh sửa/giả mạo.
+- Nếu không có cả `htmlSnippet` lẫn ảnh → trả về kết quả không áp dụng ngay lập tức (`< 1ms`, `confidence = 0.0`, không gọi LLM).
 
 ### 5. Explainer Agent (`US-19`)
-- Tổng hợp `AgentFinding[]` + điểm `riskScore` + `riskLevel` đã hợp nhất.
+- Tổng hợp `AgentFinding[]` + điểm `riskScore` + `riskLevel` đã hợp nhất từ `RiskFusionPolicy` (`US-23`).
 - Sinh JSON đầu ra tiếng Việt súc tích, không thuật ngữ kỹ thuật khó hiểu:
   - `headlineVi` (`<= 120` ký tự)
   - `explanationVi` (`<= 400` ký tự)
   - `reasonsVi` (`1..=4` gạch đầu dòng ngắn gọn)
-  - `verifyQuestions` (`1..=2` câu hỏi thực tế kèm `safeAnswerHintVi`, ví dụ: *"Người này có đang hối thúc bạn chuyển tiền hoặc đọc mã OTP gấp không?"*)
+  - `verifyQuestions` (`1..=2` câu hỏi thực tế kèm `safeAnswerHintVi` khi `riskLevel >= MEDIUM`)
   - `shareableSummaryVi`: bản tóm tắt không chứa PII sẵn sàng để người dùng bấm copy gửi Zalo hỏi người thân (`US-05`).
-- Nếu LLM timeout/lỗi: tự động sinh đầy đủ 5 trường trên bằng template tiếng Việt ánh xạ từ `signals[]` đã phát hiện.
+- Validate cấu trúc đầu ra và propagate lỗi trung thực khi provider lỗi/timeout, tuyệt đối không dùng câu giải thích fallback hardcode.
 
 ## Code Style
 

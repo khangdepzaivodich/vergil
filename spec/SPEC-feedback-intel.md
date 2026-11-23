@@ -70,7 +70,7 @@ crates/feedback-intel/
 - Nếu `scan_id` không tồn tại (vi phạm FK) → trả `404 NOT_FOUND`.
 
 ### 2. Điều chỉnh ngưỡng an toàn (`US-22`)
-- Tính tỷ lệ báo nhầm (`FALSE_POSITIVE / total_feedback`) trên cửa sổ trượt 7 ngày gần nhất cho từng `ScanChannel` (chỉ áp dụng khi số mẫu `>= 20`).
+- Tính tỷ lệ báo nhầm (`FALSE_POSITIVE / total_feedback`) trên cửa sổ trượt 7 ngày gần nhất cho từng `ScanChannel` (chỉ áp dụng khi số mẫu `>= 20`), lưu bền vững vào bảng `channel_thresholds` (`migrations/0002_adaptive_thresholds.sql`) và nạp lại vào bộ nhớ khi server khởi động (`hydrate_from_db()`).
 - **Biên an toàn cứng (Guardrail):**
   - Mức dịch chuyển tối đa `±10` điểm so với ngưỡng chuẩn (`MEDIUM: 35`, `HIGH: 65`, `CRITICAL: 85`).
   - Không bao giờ nâng ngưỡng `CRITICAL` vượt quá `92` hoặc hạ ngưỡng `MEDIUM` xuống dưới `25`.
@@ -78,6 +78,7 @@ crates/feedback-intel/
 
 ### 3. Danh sách cảnh báo cộng đồng chống đầu độc (`US-22`, `US-24`)
 - Một domain/URL chỉ được tự động kích hoạt vào bảng `threats` (`BLACKLIST` hoặc `WHITELIST`) khi đạt tối thiểu **3 phản hồi cùng chiều từ 3 `clientId` khác nhau** trong vòng 7 ngày và không nằm trong danh sách bảo vệ ngược (ví dụ không cho phép cộng đồng đẩy domain chính thức `momo.vn`/`vietcombank.com.vn` vào `BLACKLIST`).
+- `IntelStore` triển khai trait `agent_harness::ThreatLookup` (cache TTL ngắn đồng bộ từ bảng `threats`) để `POST /api/v1/triage`, `DomainAgent` và `RiskFusionPolicy` áp dụng trực tiếp blacklist/whitelist cộng đồng theo thời gian thực.
 - `GET /api/v1/threats?updatedAfter=...&listKind=...&page=1&pageSize=100` sắp xếp ổn định theo `(updated_at ASC, threat_id ASC)` để Desktop App đồng bộ tăng dần (incremental sync) không bỏ sót bản ghi.
 
 ### 4. Bảo vệ quyền riêng tư & Lưu trữ dữ liệu
