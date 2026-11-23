@@ -1,12 +1,13 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use backend_server::{build_router, AppState, AuthMode, ServerConfig};
+use backend_server::{build_router, connect_db_with_retry, AppState, AuthMode, ServerConfig};
 use http_body_util::BodyExt;
 use shared_contract::{
     ApiError, ApiErrorCode, DbStatus, FeedbackResponse, HealthResponse, LivenessResponse,
     PaginatedResult, ProviderKindDto, ProviderSettingsResponse, RecommendedAction, RiskLevel,
     ScanReport, TestProviderResponse,
 };
+use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -443,4 +444,22 @@ fn config_rejects_wildcard_cors_and_missing_api_key() {
         ..ServerConfig::default()
     };
     assert!(missing_key.validate().is_err());
+}
+
+#[tokio::test]
+async fn connect_db_with_retry_attempts_multiple_times_before_failing() {
+    let start = Instant::now();
+    let result = connect_db_with_retry(
+        "postgres://vergil:wrong@127.0.0.1:1/vergil",
+        1,
+        Duration::from_millis(100),
+        2,
+        Duration::from_millis(60),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(
+        start.elapsed() >= Duration::from_millis(55),
+        "expected retry backoff between startup connection attempts"
+    );
 }

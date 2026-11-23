@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-use backend_server::{build_router, AppState, LogFormat, ServerConfig};
-use sqlx::postgres::PgPoolOptions;
+use backend_server::{build_router, connect_db_with_retry, AppState, LogFormat, ServerConfig};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -15,11 +14,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db_pool = if let Some(database_url) = &config.database_url {
         tracing::info!(event = "db_pool_connecting", "connecting to PostgreSQL");
-        let pool = PgPoolOptions::new()
-            .max_connections(config.db_max_connections)
-            .acquire_timeout(Duration::from_secs(config.db_connect_timeout_secs))
-            .connect(database_url)
-            .await?;
+        let pool = connect_db_with_retry(
+            database_url,
+            config.db_max_connections,
+            Duration::from_secs(config.db_connect_timeout_secs),
+            5,
+            Duration::from_secs(1),
+        )
+        .await?;
         tracing::info!(event = "db_pool_connected", "PostgreSQL connection ready");
         Some(pool)
     } else {

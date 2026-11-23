@@ -6,9 +6,49 @@ use feedback_intel::IntelStore;
 use metrics_exporter_prometheus::PrometheusHandle;
 use scam_detectors::{build_orchestrator, DetectorConfig};
 use shared_contract::DbStatus;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Connects to PostgreSQL with bounded startup retries so brief container initdb restarts
+/// or WSL port-forward warmups do not crash `backend-server` on first boot.
+pub async fn connect_db_with_retry(
+    database_url: &str,
+    max_connections: u32,
+    acquire_timeout: Duration,
+    max_attempts: u32,
+    retry_delay: Duration,
+) -> Result<PgPool, sqlx::Error> {
+    let attempts = max_attempts.max(1);
+    let mut last_err = None;
+
+    for attempt in 1..=attempts {
+        match PgPoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_timeout(acquire_timeout)
+            .connect(database_url)
+            .await
+        {
+            Ok(pool) => return Ok(pool),
+            Err(err) => {
+                tracing::warn!(
+                    event = "db_pool_connect_retry",
+                    attempt,
+                    max_attempts = attempts,
+                    error = %err,
+                    "PostgreSQL connection attempt failed"
+                );
+                last_err = Some(err);
+                if attempt < attempts {
+                    tokio::time::sleep(retry_delay).await;
+                }
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or(sqlx::Error::PoolTimedOut))
+}
 
 #[derive(Clone)]
 pub struct AppState {

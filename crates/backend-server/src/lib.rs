@@ -12,4 +12,4 @@ pub mod state;
 
 pub use config::{AuthMode, ConfigError, LogFormat, ServerConfig};
 pub use routes::build_router;
-pub use state::AppState;
+pub use state::{connect_db_with_retry, AppState};
