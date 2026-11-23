@@ -13,9 +13,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "Vergil Guardian",
+        "title": "Vergil",
         "width": 1080,
         "height": 720,
+        "minWidth": 820,
+        "minHeight": 560,
         "resizable": true
       }
     ],

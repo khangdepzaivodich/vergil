@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  SCHEMA_VERSION,
   VergilApiError,
   createVergilClient,
   isTauriRuntime,
   type HealthResponse,
 } from "@vergil/contracts";
 import { invoke } from "@tauri-apps/api/core";
-import { ProviderHarnessPanel } from "./components/ProviderHarnessPanel.js";
-import { QuickScanPanel } from "./components/QuickScanPanel.js";
-
-type HealthState =
-  | { kind: "loading" }
-  | { kind: "ready"; data: HealthResponse }
-  | { kind: "error"; message: string; requestId?: string | undefined };
+import { Sidebar, type NavTab } from "./components/Sidebar.js";
+import { HistoryView } from "./views/HistoryView.js";
+import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
+import { ScanView } from "./views/ScanView.js";
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8080";
+
+const PAGE_TITLES: Record<NavTab, string> = {
+  scan: "Kiểm tra an toàn",
+  history: "Lịch sử kiểm tra",
+  providers: "Kết nối AI & Agent Harness",
+};
 
 export function App() {
   const inDesktop = isTauriRuntime();
@@ -30,31 +32,26 @@ export function App() {
     [inDesktop],
   );
 
-  const [health, setHealth] = useState<HealthState>({ kind: "loading" });
+  const [activeTab, setActiveTab] = useState<NavTab>("scan");
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const refreshHealth = useCallback(
     (signal?: AbortSignal) => {
       client
         .getHealth(signal)
         .then((data) => {
-          setHealth({ kind: "ready", data });
+          setHealth(data);
+          setHealthError(null);
         })
         .catch((err: unknown) => {
-          if (signal?.aborted) {
-            return;
-          }
+          if (signal?.aborted) return;
+          setHealth(null);
           if (err instanceof VergilApiError) {
-            setHealth({
-              kind: "error",
-              message: `${err.code}: ${err.message}`,
-              requestId: err.requestId,
-            });
-            return;
+            setHealthError(`${err.code}: ${err.message}`);
+          } else {
+            setHealthError(err instanceof Error ? err.message : "Backend unreachable");
           }
-          setHealth({
-            kind: "error",
-            message: err instanceof Error ? err.message : "Backend unreachable",
-          });
         });
     },
     [client],
@@ -67,69 +64,44 @@ export function App() {
   }, [refreshHealth]);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-6 px-6 py-10">
-      <header className="space-y-2">
-        <p className="text-xs font-semibold tracking-widest text-emerald-400 uppercase">
-          Vergil Multi-Agent Core · Contract v{SCHEMA_VERSION}
-        </p>
-        <h1 className="text-3xl font-bold tracking-tight text-white">
-          Vergil Anti-Scam Guardian
-        </h1>
-        <p className="text-sm text-slate-300">
-          Chế độ chạy:{" "}
-          <span className="font-mono font-semibold text-sky-300">
-            {client.runtime}
+    <div className="flex h-screen overflow-hidden bg-white text-zinc-900">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        runtime={client.runtime}
+        health={health}
+        healthError={healthError}
+        onRefreshHealth={() => refreshHealth()}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-13 shrink-0 items-center justify-between border-b border-zinc-200 px-8">
+          <h1 className="text-[15px] font-semibold tracking-tight text-zinc-900">
+            {PAGE_TITLES[activeTab]}
+          </h1>
+          <span className="font-mono text-xs text-zinc-400">
+            {API_BASE_URL || window.location.origin}
           </span>
-        </p>
-      </header>
+        </header>
 
-      <section
-        aria-label="Backend health status"
-        className="rounded-xl border border-slate-800 bg-slate-900/70 p-4"
-      >
-        {health.kind === "loading" && (
-          <p className="text-sm text-slate-400">Đang kiểm tra /api/v1/health...</p>
-        )}
-
-        {health.kind === "ready" && (
-          <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-            <div>
-              <dt className="text-xs text-slate-400">Trạng thái</dt>
-              <dd className="font-mono font-semibold text-emerald-400">
-                {health.data.status}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-400">PostgreSQL</dt>
-              <dd className="font-mono text-slate-200">{health.data.dbStatus}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-400">AI Backend</dt>
-              <dd className="font-mono text-sky-300">
-                {health.data.activeLlmBackend}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-400">Phiên bản</dt>
-              <dd className="font-mono text-slate-200">{health.data.version}</dd>
-            </div>
-          </dl>
-        )}
-
-        {health.kind === "error" && (
-          <div role="alert" className="space-y-1 text-sm text-amber-300">
-            <p className="font-medium">Chưa kết nối được Backend: {health.message}</p>
-            {health.requestId !== undefined && (
-              <p className="font-mono text-xs text-slate-400">
-                Request ID: {health.requestId}
-              </p>
+        <main className="flex-1 overflow-y-auto px-8 py-6">
+          <div className="mx-auto max-w-3xl">
+            {activeTab === "scan" && (
+              <ScanView
+                client={client}
+                onOpenProviders={() => setActiveTab("providers")}
+              />
+            )}
+            {activeTab === "history" && <HistoryView client={client} />}
+            {activeTab === "providers" && (
+              <ProviderSettingsView
+                client={client}
+                onUpdated={() => refreshHealth()}
+              />
             )}
           </div>
-        )}
-      </section>
-
-      <QuickScanPanel client={client} />
-      <ProviderHarnessPanel client={client} onUpdated={() => refreshHealth()} />
-    </main>
+        </main>
+      </div>
+    </div>
   );
 }
