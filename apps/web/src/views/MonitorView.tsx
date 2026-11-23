@@ -1,12 +1,13 @@
 import {
   AlertCircle,
   ArrowRight,
+  ChevronDown,
   Globe,
   Loader2,
-  Shield,
+  ShieldCheck,
   ShieldOff,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   type ActiveBrowserSnapshot,
@@ -18,6 +19,8 @@ import {
   type TriageSource,
   type VergilClient,
 } from "@vergil/contracts";
+import { BrowserIcon } from "../components/BrowserIcon.js";
+import { SelectDropdown } from "../components/SelectDropdown.js";
 import { RiskBadge } from "../components/RiskBadge.js";
 import { ScanResultCard } from "../components/ScanResultCard.js";
 
@@ -27,13 +30,14 @@ interface Props {
   onOpenProviders: () => void;
 }
 
-const TRIAGE_SOURCE_LABEL: Record<TriageSource, string> = {
-  LOCAL_GATE: "Lọc nhanh",
-  COMMUNITY_LIST: "Cộng đồng",
-  LAYA_SYSTEM_ONE: "Laya",
-};
+type FilterCategory = "ALL" | "RISK" | "BYPASSED";
 
 export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
+  const TRIAGE_SOURCE_LABEL: Record<TriageSource, string> = {
+    LOCAL_GATE: "Lọc nhanh",
+    COMMUNITY_LIST: "Cộng đồng",
+    LAYA_SYSTEM_ONE: "Laya",
+  };
   const [status, setStatus] = useState<ProtectionStatus>({
     isEnabled: true,
     mode: "STRICT_GUARD",
@@ -43,6 +47,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
   const [scanningPreview, setScanningPreview] = useState<string | null>(null);
   const [activity, setActivity] = useState<BrowserActivityEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterCategory>("ALL");
 
   useEffect(() => {
     if (!desktopClient) return;
@@ -105,132 +110,250 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
     setStatus(next);
   }
 
-  const selectedEvent = activity.find((item) => item.id === selectedId) ?? null;
+  // 1. Metrics calculations
+  const totalScanned = activity.length;
+  const threatsDetected = useMemo(() => {
+    return activity.filter(
+      (a) =>
+        a.scanReport &&
+        (a.scanReport.riskLevel === "HIGH" ||
+          a.scanReport.riskLevel === "CRITICAL" ||
+          a.scanReport.riskLevel === "MEDIUM"),
+    ).length;
+  }, [activity]);
+
+  const activeBrowserDisplay = activeBrowser?.browserName ?? (desktopClient ? "Chờ mở..." : "Chưa kết nối");
+
+  // Filtered activity list
+  const filteredActivity = useMemo(() => {
+    if (filter === "RISK") {
+      return activity.filter((a) => a.scanReport !== undefined || a.scanError !== undefined);
+    }
+    if (filter === "BYPASSED") {
+      return activity.filter((a) => a.scanReport === undefined && a.scanError === undefined);
+    }
+    return activity;
+  }, [activity, filter]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* 1. Hero Status Card */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-zinc-200 bg-white px-5 py-4">
-        <div className="flex items-center gap-3">
-          <span
-            className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
-              status.isEnabled
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-zinc-200 bg-zinc-100 text-zinc-500"
-            }`}
-          >
+        <div className="flex items-center gap-3.5">
+          <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
             {status.isEnabled ? (
-              <Shield className="h-4 w-4" aria-hidden="true" />
+              <>
+                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
+                </span>
+                <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
+              </>
             ) : (
-              <ShieldOff className="h-4 w-4" aria-hidden="true" />
+              <ShieldOff className="h-5 w-5 text-zinc-400" aria-hidden="true" />
             )}
-          </span>
+          </div>
           <div>
-            <p className="text-[13px] font-semibold text-zinc-900">
-              {status.isEnabled ? "Đang giám sát trình duyệt" : "Đã tạm dừng giám sát"}
-            </p>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14px] font-semibold text-zinc-900">
+                {status.isEnabled ? "Bảo vệ thời gian thực" : "Tạm dừng giám sát"}
+              </h2>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium tracking-wide uppercase ${
+                  status.isEnabled
+                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "bg-zinc-200 text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300"
+                }`}
+              >
+                {status.isEnabled ? "Đang bật" : "Tắt"}
+              </span>
+            </div>
             <p className="text-xs text-zinc-500">
               {activeBrowser?.host
-                ? `${activeBrowser.browserName} · ${activeBrowser.host}`
-                : desktopClient
-                  ? "Tự động theo dõi Chrome, Edge, Cốc Cốc, Firefox"
-                  : "Mở Desktop App để giám sát trình duyệt tự động"}
+                ? `Đang soi: ${activeBrowser.browserName} · ${activeBrowser.host}`
+                : "Tự động nhận diện URL trình duyệt và cảnh báo lừa đảo"}
             </p>
           </div>
         </div>
 
         {desktopClient && (
-          <div className="flex items-center gap-2.5">
-            <div className="inline-flex rounded-md border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => void changeMode("STRICT_GUARD")}
-                className={`rounded px-2.5 py-1 font-medium transition-colors ${
-                  status.mode === "STRICT_GUARD"
-                    ? "bg-white text-zinc-900 shadow-2xs"
-                    : "text-zinc-600 hover:text-zinc-900"
-                }`}
-              >
-                Chặn cảnh báo
-              </button>
-              <button
-                type="button"
-                onClick={() => void changeMode("WARN_ONLY")}
-                className={`rounded px-2.5 py-1 font-medium transition-colors ${
-                  status.mode === "WARN_ONLY"
-                    ? "bg-white text-zinc-900 shadow-2xs"
-                    : "text-zinc-600 hover:text-zinc-900"
-                }`}
-              >
-                Nhắc nhẹ
-              </button>
-            </div>
-
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+              {status.isEnabled ? "Bật" : "Tắt"}
+            </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={status.isEnabled}
               onClick={() => void toggleProtection()}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                status.isEnabled
-                  ? "border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50"
-                  : "bg-zinc-900 text-white hover:bg-zinc-800"
+              title={status.isEnabled ? "Tạm dừng" : "Kích hoạt"}
+              className={`win-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                status.isEnabled ? "bg-zinc-900" : "bg-zinc-300 dark:bg-zinc-700"
               }`}
             >
-              {status.isEnabled ? "Tạm dừng" : "Bật lại"}
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  status.isEnabled ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
             </button>
           </div>
         )}
       </section>
 
+      {/* Mode Configuration Card */}
+      {desktopClient && (
+        <section className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Chế độ bảo vệ
+            </h3>
+            <p className="text-xs text-zinc-500">
+              {status.mode === "STRICT_GUARD"
+                ? "Nghiêm ngặt: Tự động cảnh báo mức cao và ngăn chặn truy cập web nguy hiểm."
+                : "Cảnh báo: Chỉ hiển thị thông báo nhắc nhở nhẹ nhàng, không chặn điều hướng."}
+            </p>
+          </div>
+          <div className="shrink-0">
+            <SelectDropdown<ProtectionMode>
+              value={status.mode}
+              options={[
+                { value: "STRICT_GUARD", label: "Nghiêm ngặt" },
+                { value: "WARN_ONLY", label: "Cảnh báo" },
+              ]}
+              onChange={(mode) => void changeMode(mode)}
+              ariaLabel="Chọn chế độ bảo vệ"
+            />
+          </div>
+        </section>
+      )}
+
+      {/* 2. Mini KPI Stats */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="rounded-lg border border-zinc-200 bg-white p-3.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Tổng URL đã duyệt
+          </span>
+          <p className="mt-1 font-mono text-xl font-bold text-zinc-900 tabular-nums">
+            {totalScanned}
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-zinc-200 bg-white p-3.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Nguy cơ phát hiện
+          </span>
+          <p className={`mt-1 font-mono text-xl font-bold tabular-nums ${threatsDetected > 0 ? "text-rose-500" : "text-emerald-500"}`}>
+            {threatsDetected}
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-zinc-200 bg-white p-3.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Trình duyệt hoạt động
+          </span>
+          <p className="mt-1 truncate font-mono text-base font-semibold text-zinc-900">
+            {activeBrowserDisplay}
+          </p>
+        </div>
+      </div>
+
       {scanningPreview && (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs text-zinc-700"
+          className="flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs text-zinc-700 dark:bg-zinc-800"
         >
           <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" aria-hidden="true" />
-          <span className="truncate font-mono">Đang phân tích {scanningPreview}</span>
+          <span className="truncate font-mono">Đang phân tích sâu {scanningPreview}</span>
         </div>
       )}
 
-      <section className="space-y-2.5">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-          Hoạt động trình duyệt
-        </h2>
+      {/* 3. Activity section with filters */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+            Nhật ký duyệt web
+          </h2>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setFilter("ALL")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                filter === "ALL"
+                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-700 dark:text-white"
+                  : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+              }`}
+            >
+              Tất cả ({activity.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilter("RISK")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                filter === "RISK"
+                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-700 dark:text-white"
+                  : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+              }`}
+            >
+              Cần chú ý ({activity.filter((a) => a.scanReport !== undefined || a.scanError !== undefined).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilter("BYPASSED")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                filter === "BYPASSED"
+                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-700 dark:text-white"
+                  : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+              }`}
+            >
+              Đã bỏ qua ({activity.filter((a) => a.scanReport === undefined && a.scanError === undefined).length})
+            </button>
+          </div>
+        </div>
 
-        {activity.length === 0 ? (
+        {filteredActivity.length === 0 ? (
           <div
             role="status"
-            className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 py-14 text-center"
+            className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 py-12 text-center dark:border-zinc-700"
           >
             <Globe className="h-6 w-6 text-zinc-400" aria-hidden="true" />
-            <p className="mt-2 text-xs font-medium text-zinc-600">
-              Chưa ghi nhận tab trình duyệt nào
+            <p className="mt-2 text-xs font-medium text-zinc-500">
+              Không có hoạt động nào trong bộ lọc này
             </p>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white">
-            <ul className="divide-y divide-zinc-200">
-              {activity.map((item) => {
-                const isSelected = selectedId === item.id;
-                const clickable = item.scanReport !== undefined || item.scanError !== undefined;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      disabled={!clickable}
-                      onClick={() => setSelectedId(isSelected ? null : item.id)}
-                      className={`flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors ${
-                        clickable
-                          ? isSelected
-                            ? "bg-zinc-100/80"
-                            : "hover:bg-zinc-50"
-                          : "cursor-default"
-                      }`}
-                    >
+          <ul className="space-y-2">
+            {filteredActivity.map((item) => {
+              const isSelected = selectedId === item.id;
+              const hasReport = item.scanReport !== undefined;
+              const hasError = item.scanError !== undefined;
+              const clickable = hasReport || hasError;
+
+              return (
+                <li
+                  key={item.id}
+                  className={`overflow-hidden rounded-lg border transition-all ${
+                    isSelected
+                      ? "border-zinc-400 bg-white ring-1 ring-zinc-400 dark:border-zinc-500 dark:ring-zinc-500"
+                      : "border-zinc-200 bg-white"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={!clickable}
+                    onClick={() => setSelectedId(isSelected ? null : item.id)}
+                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center">
+                        <BrowserIcon name={item.browserName} className="h-9 w-9" />
+                      </div>
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-mono text-xs font-medium text-zinc-900">
+                          <span className="truncate font-mono text-xs font-semibold text-zinc-900">
                             {item.host}
                           </span>
-                          <span className="shrink-0 text-[11px] text-zinc-400">
+                          <span className="rounded bg-zinc-100 px-1.5 py-0.2 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800">
                             {item.browserName}
                           </span>
                         </div>
@@ -238,59 +361,71 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
                           {item.scanError ?? item.triage.reasonVi}
                         </p>
                       </div>
+                    </div>
 
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        {item.scanReport ? (
-                          <RiskBadge
-                            level={item.scanReport.riskLevel}
-                            score={item.scanReport.riskScore}
-                          />
-                        ) : item.scanError ? (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-800">
-                            Lỗi quét
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-600">
-                            Bỏ qua · {TRIAGE_SOURCE_LABEL[item.triage.source]}
-                          </span>
-                        )}
-                        <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                          {new Date(item.observedAt).toLocaleTimeString("vi-VN")}
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      {item.scanReport ? (
+                        <RiskBadge
+                          level={item.scanReport.riskLevel}
+                          score={item.scanReport.riskScore}
+                        />
+                      ) : item.scanError ? (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
+                          Lỗi quét
                         </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs font-normal text-zinc-600 dark:border-zinc-700/60 dark:bg-zinc-800 dark:text-zinc-400">
+                          Bỏ qua · {TRIAGE_SOURCE_LABEL[item.triage.source]}
+                        </span>
+                      )}
+                      <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                        {new Date(item.observedAt).toLocaleTimeString("vi-VN")}
+                      </span>
+                      {clickable && (
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 text-zinc-400 transition-transform duration-150 ${
+                            isSelected ? "rotate-180" : ""
+                          }`}
+                        />
+                      )}
+                    </div>
+                  </button>
+
+                  {/* 4. Inline Expanded Details Accordion */}
+                  {isSelected && hasReport && item.scanReport && (
+                    <div className="border-t border-zinc-200 p-4 dark:border-zinc-700/60">
+                      <ScanResultCard report={item.scanReport} client={client} />
+                    </div>
+                  )}
+
+                  {isSelected && hasError && !hasReport && (
+                    <div className="border-t border-zinc-200 p-4 dark:border-zinc-700/60">
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                          <div>
+                            <p className="font-medium">{item.host}</p>
+                            <p className="mt-0.5">{item.scanError}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onOpenProviders}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-900 hover:bg-rose-100/60"
+                        >
+                          <span>Cấu hình AI</span>
+                          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                        </button>
                       </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-
-        {selectedEvent?.scanError && !selectedEvent.scanReport && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
-          >
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-              <div>
-                <p className="font-medium">{selectedEvent.host}</p>
-                <p className="mt-0.5">{selectedEvent.scanError}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenProviders}
-              className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-900 hover:bg-rose-100/60"
-            >
-              <span>Cấu hình AI</span>
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
-        {selectedEvent?.scanReport && (
-          <ScanResultCard report={selectedEvent.scanReport} client={client} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
     </div>

@@ -12,14 +12,24 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[vergil] 2/4 Keeping WSL2 awake and starting PostgreSQL 16..."
-# WSL2 auto-suspends ~8s after the last wsl.exe process exits when Docker Desktop is not used.
-# Holding a lightweight keepalive process guarantees PostgreSQL stays reachable on 127.0.0.1:5432.
-$wslKeepAlive = Start-Process -FilePath "wsl" -ArgumentList "sleep", "infinity" -PassThru -WindowStyle Hidden
+$hasWindowsDocker = $null -ne (Get-Command docker -ErrorAction SilentlyContinue)
+$wslKeepAlive = $null
+if (-not $hasWindowsDocker) {
+    Write-Host "[vergil] 2/4 Keeping WSL2 awake and starting PostgreSQL 16..."
+    # WSL2 auto-suspends ~8s after the last wsl.exe process exits when Docker Desktop is not used.
+    # Holding a lightweight keepalive process guarantees PostgreSQL stays reachable on 127.0.0.1:5432.
+    $wslKeepAlive = Start-Process -FilePath "wsl" -ArgumentList "sleep", "infinity" -PassThru -WindowStyle Hidden
+} else {
+    Write-Host "[vergil] 2/4 Starting PostgreSQL 16..."
+}
 $backendProc = $null
 
 try {
-    wsl docker compose up -d --wait postgres
+    if ($hasWindowsDocker) {
+        docker compose up -d --wait postgres
+    } else {
+        wsl docker compose up -d --wait postgres
+    }
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

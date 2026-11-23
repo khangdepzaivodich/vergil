@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   createVergilClient,
   isTauriRuntime,
@@ -9,6 +9,7 @@ import { Sidebar, type NavTab } from "./components/Sidebar.js";
 import { HistoryView } from "./views/HistoryView.js";
 import { MonitorView } from "./views/MonitorView.js";
 import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
+import { SettingsView } from "./views/SettingsView.js";
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8080";
@@ -17,6 +18,7 @@ const PAGE_TITLES: Record<NavTab, string> = {
   monitor: "Giám sát",
   history: "Lịch sử",
   providers: "Kết nối AI",
+  settings: "Cài đặt",
 };
 
 export function App() {
@@ -33,20 +35,64 @@ export function App() {
   const desktopClient = inDesktop ? (client as DesktopControlClient) : null;
 
   const [activeTab, setActiveTab] = useState<NavTab>("monitor");
+  const [darkMode, setDarkMode] = useState<boolean>(
+    () => localStorage.getItem("vergil:darkMode") === "true",
+  );
+  const [uiOpacity, setUiOpacity] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("vergil:uiOpacity"));
+    return Number.isFinite(saved) && saved >= 0 && saved <= 100 ? saved : 100;
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+    localStorage.setItem("vergil:darkMode", String(darkMode));
+    if (inDesktop) {
+      invoke("set_window_theme", { dark: darkMode }).catch(() => {});
+    }
+  }, [darkMode, inDesktop]);
+
+  useEffect(() => {
+    localStorage.setItem("vergil:uiOpacity", String(uiOpacity));
+    document.documentElement.style.setProperty(
+      "--bg-alpha",
+      String(uiOpacity / 100),
+    );
+  }, [uiOpacity]);
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    invoke<string | null>("get_windows_accent_color")
+      .then((hex) => {
+        if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+        const r = parseInt(hex.slice(1, 3), 16);
+        const g = parseInt(hex.slice(3, 5), 16);
+        const b = parseInt(hex.slice(5, 7), 16);
+        const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        document.documentElement.style.setProperty("--win-accent", hex);
+        document.documentElement.style.setProperty(
+          "--win-accent-text",
+          luminance > 0.6 ? "#18181b" : "#ffffff",
+        );
+      })
+      .catch(() => {});
+  }, [inDesktop]);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white text-zinc-900">
+    <div className="flex h-screen overflow-hidden bg-app-surface text-zinc-900">
       <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 px-8">
-          <h1 className="text-[14px] font-semibold tracking-tight text-zinc-900">
+        <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 px-6 lg:h-14 lg:px-10">
+          <h1 className="text-[14px] font-semibold tracking-tight text-zinc-900 lg:text-[15px]">
             {PAGE_TITLES[activeTab]}
           </h1>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-8 py-6">
-          <div className="mx-auto max-w-3xl">
+        <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-10 lg:py-8">
+          <div
+            key={activeTab}
+            className="page-fade-in mx-auto max-w-3xl xl:max-w-5xl 2xl:max-w-6xl"
+          >
             {activeTab === "monitor" && (
               <MonitorView
                 client={client}
@@ -56,6 +102,14 @@ export function App() {
             )}
             {activeTab === "history" && <HistoryView client={client} />}
             {activeTab === "providers" && <ProviderSettingsView client={client} />}
+            {activeTab === "settings" && (
+              <SettingsView
+                darkMode={darkMode}
+                onToggleDarkMode={setDarkMode}
+                uiOpacity={uiOpacity}
+                onChangeUiOpacity={setUiOpacity}
+              />
+            )}
           </div>
         </main>
       </div>
