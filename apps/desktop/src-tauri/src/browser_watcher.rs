@@ -21,13 +21,12 @@ const MAX_URL_CACHE: usize = 512;
 const BROWSER_EXECUTABLES: &[(&str, &str)] = &[
     ("chrome", "Google Chrome"),
     ("msedge", "Microsoft Edge"),
-    ("browser", "Cốc Cốc"),
-    ("coccoc", "Cốc Cốc"),
     ("brave", "Brave"),
     ("firefox", "Firefox"),
     ("opera", "Opera"),
     ("vivaldi", "Vivaldi"),
     ("arc", "Arc"),
+    ("coccoc", "Cốc Cốc"),
 ];
 
 const REMOTE_ACCESS_TOOLS: &[(&str, &str)] = &[
@@ -447,6 +446,9 @@ pub fn match_browser_name(exec_name: &str, app_name: &str) -> Option<&'static st
             return Some(display);
         }
     }
+    if exec == "browser" || app.contains("cốc cốc") || app.contains("coc coc") {
+        return Some("Cốc Cốc");
+    }
     None
 }
 
@@ -512,6 +514,10 @@ mod tests {
         assert_eq!(
             match_browser_name("msedge", "Microsoft Edge"),
             Some("Microsoft Edge")
+        );
+        assert_eq!(
+            match_browser_name("brave.exe", "Brave Browser"),
+            Some("Brave")
         );
         assert_eq!(
             match_browser_name("browser.exe", "Cốc Cốc"),
