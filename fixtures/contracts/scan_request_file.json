@@ -1,0 +1,11 @@
+{
+  "channel": "FILE_DOWNLOAD",
+  "input": {
+    "type": "FILE",
+    "fileName": "HoaDon_Thue_2026.pdf.exe",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "extractedUrls": ["https://dichvucong-gia.vn/tai-app"],
+    "extractedPdfText": "Cài đặt ứng dụng hỗ trợ hoàn thuế ngay lập tức",
+    "isDoubleExtension": true
+  }
+}

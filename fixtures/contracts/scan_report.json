@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "1.0",
+  "scanId": "22222222-2222-4222-8222-222222222222",
+  "createdAt": "2026-11-23T04:15:00Z",
+  "channel": "WEB_URL",
+  "targetPreview": "https://momo-vn.com/nhan-qua?ref=zalo",
+  "riskLevel": "CRITICAL",
+  "riskScore": 94,
+  "recommendedAction": "OVERLAY_BLOCK",
+  "headlineVi": "Cảnh báo nguy hiểm: Trang web giả mạo MoMo yêu cầu mã OTP",
+  "explanationVi": "Tên miền momo-vn.com giả mạo thương hiệu MoMo, mới đăng ký gần đây và yêu cầu nhập mã OTP cùng áp lực thời gian.",
+  "reasonsVi": [
+    "Tên miền momo-vn.com không phải tên miền chính thức của MoMo (momo.vn).",
+    "Trang yêu cầu nhập mã OTP kèm lời thúc giục chuyển tiền/nhận thưởng gấp.",
+    "Phát hiện phần mềm điều khiển từ xa AnyDesk.exe đang chạy song song."
+  ],
+  "verifyQuestions": [
+    {
+      "questionVi": "Người gửi link có đang hối thúc bạn thao tác gấp hoặc yêu cầu đọc mã OTP không?",
+      "safeAnswerHintVi": "MoMo và ngân hàng không bao giờ yêu cầu nhập OTP qua link lạ."
+    },
+    {
+      "questionVi": "Bạn đã gọi trực tiếp hotline chính thức của dịch vụ để xác minh chưa?",
+      "safeAnswerHintVi": "Chỉ kiểm tra thông báo ngay bên trong ứng dụng chính thức."
+    }
+  ],
+  "shareableSummaryVi": "[Vergil] Cảnh báo NGUY HIỂM (94/100) với link momo-vn.com: nghi giả mạo MoMo và đòi mã OTP. Khuyến nghị KHÔNG nhập thông tin và hỏi lại người thân/tổng đài chính thức.",
+  "agentFindings": [
+    {
+      "agent": "DOMAIN",
+      "score": 95,
+      "confidence": 0.96,
+      "signals": ["LOOKALIKE_BRAND_MOMO", "NEWLY_REGISTERED_DOMAIN"],
+      "summaryVi": "Tên miền giả mạo thương hiệu MoMo.",
+      "latencyMs": 140,
+      "timedOut": false
+    },
+    {
+      "agent": "CONTENT_CHAT",
+      "score": 90,
+      "confidence": 0.92,
+      "signals": ["URGENCY_PRESSURE", "OTP_REQUEST"],
+      "summaryVi": "Phát hiện ngôn ngữ thúc giục và yêu cầu mã OTP.",
+      "latencyMs": 620,
+      "timedOut": false
+    },
+    {
+      "agent": "FORM_VISUAL",
+      "score": 92,
+      "confidence": 0.88,
+      "signals": ["OTP_FORM_FIELD", "IMPERSONATED_BRAND_UI"],
+      "summaryVi": "Biểu mẫu thu thập OTP giả phong cách ví điện tử.",
+      "latencyMs": 810,
+      "timedOut": false
+    },
+    {
+      "agent": "EXPLAINER",
+      "score": 94,
+      "confidence": 0.95,
+      "signals": ["MULTI_AGENT_CONSENSUS"],
+      "summaryVi": "Tổng hợp bằng chứng và tạo 2 câu hỏi kiểm chứng.",
+      "latencyMs": 450,
+      "timedOut": false
+    }
+  ],
+  "totalLatencyMs": 1350
+}

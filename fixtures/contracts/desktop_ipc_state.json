@@ -1,0 +1,14 @@
+{
+  "status": {
+    "isEnabled": true,
+    "mode": "STRICT_GUARD",
+    "backendConnected": true
+  },
+  "monthlyStats": {
+    "month": "2026-11",
+    "totalBlocked": 14,
+    "webBlocked": 7,
+    "chatBlocked": 5,
+    "fileBlocked": 2
+  }
+}

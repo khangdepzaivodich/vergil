@@ -1,0 +1,13 @@
+{
+  "clientId": "11111111-1111-4111-8111-111111111111",
+  "channel": "WEB_URL",
+  "input": {
+    "type": "URL",
+    "url": "https://momo-vn.com/nhan-qua?ref=zalo",
+    "pageTitle": "Nhận thưởng MoMo 5.000.000đ",
+    "htmlSnippet": "<form><input name=\"otp\" placeholder=\"Nhập mã OTP\" /></form>",
+    "extractedText": "Xác nhận chuyển khoản gấp trong 5 phút để nhận thưởng",
+    "activeRemoteTools": ["AnyDesk.exe"]
+  },
+  "clientLatencyMs": 8
+}

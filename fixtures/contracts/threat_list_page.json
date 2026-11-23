@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "threatId": "55555555-5555-4555-8555-555555555555",
+      "listKind": "BLACKLIST",
+      "indicatorType": "DOMAIN",
+      "indicatorValue": "momo-vn.com",
+      "reasonVi": "Tên miền giả mạo ví MoMo được cộng đồng xác nhận",
+      "confidence": 0.98,
+      "updatedAt": "2026-11-23T04:10:00Z",
+      "isActive": true
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "pageSize": 20,
+    "totalItems": 1,
+    "totalPages": 1
+  }
+}

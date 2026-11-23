@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.0",
+  "status": "OK",
+  "service": "vergil-backend",
+  "version": "0.1.0",
+  "dbStatus": "CONNECTED",
+  "activeLlmBackend": "openai_compatible",
+  "uptimeSeconds": 120
+}

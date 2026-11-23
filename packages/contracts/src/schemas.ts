@@ -1,0 +1,379 @@
+import { z } from "zod";
+
+export const SCHEMA_VERSION = "1.0" as const;
+
+export const MAX_URL_LEN = 2048;
+export const MAX_TEXT_LEN = 20_000;
+export const MAX_HTML_SNIPPET_LEN = 30_000;
+export const MAX_BASE64_LEN = 7_000_000;
+export const MAX_EXTRACTED_URLS = 20;
+export const MAX_NOTE_LEN = 1000;
+export const DEFAULT_PAGE_SIZE = 20;
+export const MAX_PAGE_SIZE = 100;
+
+export type ScanId = string & { readonly __brand: "ScanId" };
+export type ClientId = string & { readonly __brand: "ClientId" };
+export type FeedbackId = string & { readonly __brand: "FeedbackId" };
+export type ThreatId = string & { readonly __brand: "ThreatId" };
+
+const uuidString = z.uuid();
+
+export const ScanIdSchema = uuidString.transform((v) => v as ScanId);
+export const ClientIdSchema = uuidString.transform((v) => v as ClientId);
+export const FeedbackIdSchema = uuidString.transform((v) => v as FeedbackId);
+export const ThreatIdSchema = uuidString.transform((v) => v as ThreatId);
+
+export const HttpUrlSchema = z
+  .string()
+  .min(1)
+  .max(MAX_URL_LEN)
+  .superRefine((raw, ctx) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      ctx.addIssue({
+        code: "custom",
+        message: "URL could not be parsed",
+      });
+      return;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      ctx.addIssue({
+        code: "custom",
+        message: "URL must use http or https scheme",
+      });
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      ctx.addIssue({
+        code: "custom",
+        message: "URL must not embed username or password credentials",
+      });
+    }
+  });
+
+export const ApiErrorCodeSchema = z.enum([
+  "MALFORMED_JSON",
+  "UNAUTHORIZED",
+  "NOT_FOUND",
+  "CONFLICT",
+  "IDEMPOTENCY_IN_FLIGHT",
+  "PAYLOAD_TOO_LARGE",
+  "VALIDATION_ERROR",
+  "IDEMPOTENCY_KEY_REUSED",
+  "RATE_LIMITED",
+  "INTERNAL_ERROR",
+  "NOT_IMPLEMENTED",
+  "SERVICE_UNAVAILABLE",
+  "AGENT_TIMEOUT",
+]);
+export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
+
+export const FieldViolationSchema = z.object({
+  field: z.string().min(1),
+  code: z.string().min(1),
+  message: z.string().min(1),
+});
+export type FieldViolation = z.infer<typeof FieldViolationSchema>;
+
+export const ApiErrorSchema = z.object({
+  error: z.object({
+    code: ApiErrorCodeSchema,
+    message: z.string().min(1),
+    requestId: z.uuid(),
+    details: z.array(FieldViolationSchema).optional().default([]),
+  }),
+});
+export type ApiError = z.infer<typeof ApiErrorSchema>;
+
+export const RiskLevelSchema = z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
+export type RiskLevel = z.infer<typeof RiskLevelSchema>;
+
+export const RecommendedActionSchema = z.enum([
+  "ALLOW",
+  "TOAST_WARN",
+  "OVERLAY_BLOCK",
+]);
+export type RecommendedAction = z.infer<typeof RecommendedActionSchema>;
+
+export const ScanChannelSchema = z.enum([
+  "WEB_URL",
+  "CHAT_TEXT",
+  "CHAT_IMAGE",
+  "FILE_DOWNLOAD",
+  "REMOTE_ACCESS",
+]);
+export type ScanChannel = z.infer<typeof ScanChannelSchema>;
+
+export const AgentKindSchema = z.enum([
+  "DOMAIN",
+  "CONTENT_CHAT",
+  "FORM_VISUAL",
+  "EXPLAINER",
+]);
+export type AgentKind = z.infer<typeof AgentKindSchema>;
+
+export const EntryPointSchema = z.enum([
+  "DESKTOP_APP",
+  "WEB_DEMO",
+  "API_CLIENT",
+  "CLI",
+]);
+export type EntryPoint = z.infer<typeof EntryPointSchema>;
+
+export const FeedbackVerdictSchema = z.enum([
+  "TRUE_POSITIVE",
+  "FALSE_POSITIVE",
+]);
+export type FeedbackVerdict = z.infer<typeof FeedbackVerdictSchema>;
+
+export const ThreatListKindSchema = z.enum(["BLACKLIST", "WHITELIST"]);
+export type ThreatListKind = z.infer<typeof ThreatListKindSchema>;
+
+export const ThreatIndicatorTypeSchema = z.enum([
+  "DOMAIN",
+  "URL",
+  "FILE_HASH",
+  "PHONE_OR_ACCOUNT",
+]);
+export type ThreatIndicatorType = z.infer<typeof ThreatIndicatorTypeSchema>;
+
+export const DbStatusSchema = z.enum([
+  "CONNECTED",
+  "DISCONNECTED",
+  "NOT_CONFIGURED",
+]);
+export type DbStatus = z.infer<typeof DbStatusSchema>;
+
+const ScanInputUrlSchema = z.object({
+  type: z.literal("URL"),
+  url: HttpUrlSchema,
+  pageTitle: z.string().max(512).optional(),
+  htmlSnippet: z.string().max(MAX_HTML_SNIPPET_LEN).optional(),
+  extractedText: z.string().max(MAX_TEXT_LEN).optional(),
+  screenshotBase64: z.string().max(MAX_BASE64_LEN).optional(),
+  activeRemoteTools: z.array(z.string()).max(20).optional().default([]),
+});
+
+const ScanInputChatSchema = z.object({
+  type: z.literal("CHAT"),
+  text: z.string().max(MAX_TEXT_LEN).optional(),
+  extractedUrls: z
+    .array(HttpUrlSchema)
+    .max(MAX_EXTRACTED_URLS)
+    .optional()
+    .default([]),
+  imageBase64: z.string().max(MAX_BASE64_LEN).optional(),
+  sourceApp: z.string().max(128).optional(),
+});
+
+const ScanInputFileSchema = z.object({
+  type: z.literal("FILE"),
+  fileName: z.string().trim().min(1).max(255),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/, "sha256 must be a 64-character hex string")
+    .optional(),
+  extractedUrls: z
+    .array(HttpUrlSchema)
+    .max(MAX_EXTRACTED_URLS)
+    .optional()
+    .default([]),
+  extractedPdfText: z.string().max(MAX_TEXT_LEN).optional(),
+  isDoubleExtension: z.boolean(),
+});
+
+export const ScanInputSchema = z
+  .discriminatedUnion("type", [
+    ScanInputUrlSchema,
+    ScanInputChatSchema,
+    ScanInputFileSchema,
+  ])
+  .superRefine((val, ctx) => {
+    if (val.type === "CHAT") {
+      const hasText = val.text !== undefined && val.text.trim().length > 0;
+      const hasImage =
+        val.imageBase64 !== undefined && val.imageBase64.trim().length > 0;
+      const hasUrls = val.extractedUrls.length > 0;
+      if (!hasText && !hasImage && !hasUrls) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "Chat scan requires at least one of text, extractedUrls, or imageBase64",
+        });
+      }
+    }
+  });
+export type ScanInput = z.infer<typeof ScanInputSchema>;
+
+export const ScanRequestSchema = z.object({
+  clientId: ClientIdSchema.optional(),
+  channel: ScanChannelSchema,
+  input: ScanInputSchema,
+  clientLatencyMs: z.number().int().nonnegative().optional(),
+});
+export type ScanRequest = z.infer<typeof ScanRequestSchema>;
+export type ScanRequestInput = z.input<typeof ScanRequestSchema>;
+
+export const AgentFindingSchema = z.object({
+  agent: AgentKindSchema,
+  score: z.number().int().min(0).max(100),
+  confidence: z.number().min(0).max(1),
+  signals: z.array(z.string()).default([]),
+  summaryVi: z.string(),
+  latencyMs: z.number().int().nonnegative(),
+  timedOut: z.boolean().default(false),
+});
+export type AgentFinding = z.infer<typeof AgentFindingSchema>;
+
+export const VerifyQuestionSchema = z.object({
+  questionVi: z.string().min(1),
+  safeAnswerHintVi: z.string().min(1),
+});
+export type VerifyQuestion = z.infer<typeof VerifyQuestionSchema>;
+
+export const ScanReportSchema = z.object({
+  schemaVersion: z.string().min(1),
+  scanId: ScanIdSchema,
+  createdAt: z.iso.datetime(),
+  channel: ScanChannelSchema,
+  targetPreview: z.string(),
+  riskLevel: RiskLevelSchema,
+  riskScore: z.number().int().min(0).max(100),
+  recommendedAction: RecommendedActionSchema,
+  headlineVi: z.string(),
+  explanationVi: z.string(),
+  reasonsVi: z.array(z.string()),
+  verifyQuestions: z.array(VerifyQuestionSchema),
+  shareableSummaryVi: z.string(),
+  agentFindings: z.array(AgentFindingSchema),
+  totalLatencyMs: z.number().int().nonnegative(),
+});
+export type ScanReport = z.infer<typeof ScanReportSchema>;
+
+export const FeedbackRequestSchema = z.object({
+  scanId: ScanIdSchema,
+  verdict: FeedbackVerdictSchema,
+  note: z.string().max(MAX_NOTE_LEN).optional(),
+  clientId: ClientIdSchema.optional(),
+});
+export type FeedbackRequest = z.infer<typeof FeedbackRequestSchema>;
+export type FeedbackRequestInput = z.input<typeof FeedbackRequestSchema>;
+
+export const FeedbackResponseSchema = z.object({
+  feedbackId: FeedbackIdSchema,
+  scanId: ScanIdSchema,
+  verdict: FeedbackVerdictSchema,
+  createdAt: z.iso.datetime(),
+  replayed: z.boolean(),
+});
+export type FeedbackResponse = z.infer<typeof FeedbackResponseSchema>;
+
+export const ThreatEntrySchema = z.object({
+  threatId: ThreatIdSchema,
+  listKind: ThreatListKindSchema,
+  indicatorType: ThreatIndicatorTypeSchema,
+  indicatorValue: z.string().min(1),
+  reasonVi: z.string().optional(),
+  confidence: z.number().min(0).max(1),
+  updatedAt: z.iso.datetime(),
+  isActive: z.boolean(),
+});
+export type ThreatEntry = z.infer<typeof ThreatEntrySchema>;
+
+export const PaginationMetaSchema = z.object({
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE),
+  totalItems: z.number().int().nonnegative(),
+  totalPages: z.number().int().nonnegative(),
+});
+export type PaginationMeta = z.infer<typeof PaginationMetaSchema>;
+
+export function createPaginatedSchema<T extends z.ZodType>(itemSchema: T) {
+  return z.object({
+    data: z.array(itemSchema),
+    pagination: PaginationMetaSchema,
+  });
+}
+
+export const ThreatListPageSchema = createPaginatedSchema(ThreatEntrySchema);
+export type ThreatListPage = z.infer<typeof ThreatListPageSchema>;
+
+export const ScanReportPageSchema = createPaginatedSchema(ScanReportSchema);
+export type ScanReportPage = z.infer<typeof ScanReportPageSchema>;
+
+export const LivenessResponseSchema = z.object({
+  status: z.string().min(1),
+});
+export type LivenessResponse = z.infer<typeof LivenessResponseSchema>;
+
+export const ReadinessResponseSchema = z.object({
+  status: z.string().min(1),
+  dbStatus: DbStatusSchema,
+});
+export type ReadinessResponse = z.infer<typeof ReadinessResponseSchema>;
+
+export const HealthResponseSchema = z.object({
+  schemaVersion: z.string().min(1),
+  status: z.string().min(1),
+  service: z.string().min(1),
+  version: z.string().min(1),
+  dbStatus: DbStatusSchema,
+  activeLlmBackend: z.string().min(1),
+  uptimeSeconds: z.number().int().nonnegative(),
+});
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+export const ProtectionModeSchema = z.enum(["WARN_ONLY", "STRICT_GUARD"]);
+export type ProtectionMode = z.infer<typeof ProtectionModeSchema>;
+
+export const ProtectionStatusSchema = z.object({
+  isEnabled: z.boolean(),
+  mode: ProtectionModeSchema,
+  backendConnected: z.boolean(),
+});
+export type ProtectionStatus = z.infer<typeof ProtectionStatusSchema>;
+
+export const AlertUserActionSchema = z.enum([
+  "CLOSE_AND_BLOCK",
+  "CONTINUE_ANYWAY",
+  "DISMISS",
+]);
+export type AlertUserAction = z.infer<typeof AlertUserActionSchema>;
+
+export const MonthlyStatsSchema = z.object({
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  totalBlocked: z.number().int().nonnegative(),
+  webBlocked: z.number().int().nonnegative(),
+  chatBlocked: z.number().int().nonnegative(),
+  fileBlocked: z.number().int().nonnegative(),
+});
+export type MonthlyStats = z.infer<typeof MonthlyStatsSchema>;
+
+export const DesktopIpcStateSchema = z.object({
+  status: ProtectionStatusSchema,
+  monthlyStats: MonthlyStatsSchema,
+});
+export type DesktopIpcState = z.infer<typeof DesktopIpcStateSchema>;
+
+export const ScanStartedEventSchema = z.object({
+  scanId: ScanIdSchema,
+  channel: ScanChannelSchema,
+  targetPreview: z.string(),
+});
+export type ScanStartedEvent = z.infer<typeof ScanStartedEventSchema>;
+
+export interface ScanHistoryQuery {
+  page?: number;
+  pageSize?: number;
+  channel?: ScanChannel;
+  riskLevel?: RiskLevel;
+  clientId?: string;
+}
+
+export interface ThreatSyncQuery {
+  page?: number;
+  pageSize?: number;
+  listKind?: ThreatListKind;
+  updatedAfter?: string;
+}
