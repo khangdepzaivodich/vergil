@@ -1,4 +1,6 @@
-use crate::types::ScanChannel;
+use crate::triage::TriageResponse;
+use crate::types::{ScanChannel, ScanReport};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -48,4 +50,32 @@ pub struct ScanStartedEvent {
 pub struct DesktopIpcState {
     pub status: ProtectionStatus,
     pub monthly_stats: MonthlyStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveBrowserSnapshot {
+    pub browser_name: String,
+    pub window_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub observed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserActivityEvent {
+    pub id: Uuid,
+    pub observed_at: DateTime<Utc>,
+    pub browser_name: String,
+    pub window_title: String,
+    pub url: String,
+    pub host: String,
+    pub triage: TriageResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_report: Option<ScanReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_error: Option<String>,
 }

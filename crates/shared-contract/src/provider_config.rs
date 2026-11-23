@@ -33,7 +33,33 @@ pub struct CliHarnessStatus {
     pub is_available: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayaTriageSettingsView {
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub threshold: f64,
+    pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_hint: Option<String>,
+}
+
+impl Default for LayaTriageSettingsView {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            model: None,
+            threshold: 0.45,
+            has_api_key: false,
+            api_key_hint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSettingsResponse {
     pub default_provider: ProviderKindDto,
@@ -41,6 +67,8 @@ pub struct ProviderSettingsResponse {
     pub agent_overrides: BTreeMap<AgentKind, ProviderKindDto>,
     pub openai_compat: OpenAiCompatSettingsView,
     pub cli_harnesses: Vec<CliHarnessStatus>,
+    #[serde(default)]
+    pub laya_triage: LayaTriageSettingsView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -56,7 +84,22 @@ pub struct OpenAiCompatSettingsUpdate {
     pub vision_model: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayaTriageSettingsUpdate {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub threshold: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProviderSettingsRequest {
     #[serde(default)]
@@ -65,6 +108,8 @@ pub struct UpdateProviderSettingsRequest {
     pub agent_overrides: Option<BTreeMap<AgentKind, ProviderKindDto>>,
     #[serde(default)]
     pub openai_compat: Option<OpenAiCompatSettingsUpdate>,
+    #[serde(default)]
+    pub laya_triage: Option<LayaTriageSettingsUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -120,6 +165,42 @@ impl UpdateProviderSettingsRequest {
                         "openaiCompat.apiKey",
                         "MAX_LENGTH_EXCEEDED",
                         "apiKey must not exceed 512 bytes",
+                    ));
+                }
+            }
+        }
+        if let Some(laya) = &self.laya_triage {
+            if let Some(base_url) = &laya.base_url {
+                if !base_url.trim().is_empty() {
+                    if let Err(err) = validate_http_url(base_url, "layaTriage.baseUrl") {
+                        violations.push(err);
+                    }
+                }
+            }
+            if let Some(model) = &laya.model {
+                if model.chars().count() > 200 {
+                    violations.push(FieldViolation::new(
+                        "layaTriage.model",
+                        "MAX_LENGTH_EXCEEDED",
+                        "layaTriage.model must not exceed 200 characters",
+                    ));
+                }
+            }
+            if let Some(key) = &laya.api_key {
+                if key.len() > 512 {
+                    violations.push(FieldViolation::new(
+                        "layaTriage.apiKey",
+                        "MAX_LENGTH_EXCEEDED",
+                        "layaTriage.apiKey must not exceed 512 bytes",
+                    ));
+                }
+            }
+            if let Some(threshold) = laya.threshold {
+                if !threshold.is_finite() || !(0.05..=0.95).contains(&threshold) {
+                    violations.push(FieldViolation::new(
+                        "layaTriage.threshold",
+                        "OUT_OF_RANGE",
+                        "layaTriage.threshold must be between 0.05 and 0.95",
                     ));
                 }
             }

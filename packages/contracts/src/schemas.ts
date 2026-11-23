@@ -389,6 +389,18 @@ export const CliHarnessStatusSchema = z.object({
 });
 export type CliHarnessStatus = z.infer<typeof CliHarnessStatusSchema>;
 
+export const LayaTriageSettingsViewSchema = z.object({
+  enabled: z.boolean(),
+  baseUrl: z.string(),
+  model: z.string().optional(),
+  threshold: z.number().min(0.05).max(0.95),
+  hasApiKey: z.boolean(),
+  apiKeyHint: z.string().optional(),
+});
+export type LayaTriageSettingsView = z.infer<
+  typeof LayaTriageSettingsViewSchema
+>;
+
 export const ProviderSettingsResponseSchema = z.object({
   defaultProvider: ProviderKindSchema,
   agentOverrides: z
@@ -396,6 +408,12 @@ export const ProviderSettingsResponseSchema = z.object({
     .default({}),
   openaiCompat: OpenAiCompatSettingsViewSchema,
   cliHarnesses: z.array(CliHarnessStatusSchema),
+  layaTriage: LayaTriageSettingsViewSchema.default({
+    enabled: false,
+    baseUrl: "",
+    threshold: 0.45,
+    hasApiKey: false,
+  }),
 });
 export type ProviderSettingsResponse = z.infer<
   typeof ProviderSettingsResponseSchema
@@ -411,12 +429,24 @@ export type OpenAiCompatSettingsUpdate = z.infer<
   typeof OpenAiCompatSettingsUpdateSchema
 >;
 
+export const LayaTriageSettingsUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  baseUrl: z.string().max(MAX_URL_LEN).optional(),
+  apiKey: z.string().max(512).optional(),
+  model: z.string().max(200).optional(),
+  threshold: z.number().min(0.05).max(0.95).optional(),
+});
+export type LayaTriageSettingsUpdate = z.infer<
+  typeof LayaTriageSettingsUpdateSchema
+>;
+
 export const UpdateProviderSettingsRequestSchema = z.object({
   defaultProvider: ProviderKindSchema.optional(),
   agentOverrides: z
     .partialRecord(AgentKindSchema, ProviderKindSchema)
     .optional(),
   openaiCompat: OpenAiCompatSettingsUpdateSchema.optional(),
+  layaTriage: LayaTriageSettingsUpdateSchema.optional(),
 });
 export type UpdateProviderSettingsRequest = z.infer<
   typeof UpdateProviderSettingsRequestSchema
@@ -435,6 +465,73 @@ export const TestProviderResponseSchema = z.object({
   message: z.string(),
 });
 export type TestProviderResponse = z.infer<typeof TestProviderResponseSchema>;
+
+export const TriageSourceSchema = z.enum([
+  "LOCAL_GATE",
+  "COMMUNITY_LIST",
+  "LAYA_SYSTEM_ONE",
+]);
+export type TriageSource = z.infer<typeof TriageSourceSchema>;
+
+export const TriageDecisionSchema = z.enum([
+  "SKIP_INTERNAL",
+  "SKIP_OFFICIAL_WHITELIST",
+  "SKIP_COMMUNITY_WHITELIST",
+  "SKIP_LAYA_BENIGN",
+  "SCAN_LOOKALIKE",
+  "SCAN_COMMUNITY_BLACKLIST",
+  "SCAN_LAYA_SUSPICIOUS",
+  "SCAN_UNTRUSTED_UNKNOWN",
+]);
+export type TriageDecision = z.infer<typeof TriageDecisionSchema>;
+
+export const TriageRequestSchema = z.object({
+  url: z.string().min(1).max(MAX_URL_LEN),
+  windowTitle: z.string().max(512).optional(),
+  browserName: z.string().max(128).optional(),
+  pageExcerpt: z.string().max(2000).optional(),
+});
+export type TriageRequest = z.infer<typeof TriageRequestSchema>;
+
+export const TriageResponseSchema = z.object({
+  shouldScan: z.boolean(),
+  decision: TriageDecisionSchema,
+  source: TriageSourceSchema,
+  confidence: z.number().min(0).max(1),
+  reasonVi: z.string(),
+  latencyMs: z.number().int().nonnegative(),
+});
+export type TriageResponse = z.infer<typeof TriageResponseSchema>;
+
+export const TestLayaResponseSchema = z.object({
+  ok: z.boolean(),
+  model: z.string().optional(),
+  latencyMs: z.number().int().nonnegative(),
+  message: z.string(),
+});
+export type TestLayaResponse = z.infer<typeof TestLayaResponseSchema>;
+
+export const ActiveBrowserSnapshotSchema = z.object({
+  browserName: z.string(),
+  windowTitle: z.string(),
+  url: z.string().optional(),
+  host: z.string().optional(),
+  observedAt: z.iso.datetime(),
+});
+export type ActiveBrowserSnapshot = z.infer<typeof ActiveBrowserSnapshotSchema>;
+
+export const BrowserActivityEventSchema = z.object({
+  id: z.uuid(),
+  observedAt: z.iso.datetime(),
+  browserName: z.string(),
+  windowTitle: z.string(),
+  url: z.string(),
+  host: z.string(),
+  triage: TriageResponseSchema,
+  scanReport: ScanReportSchema.optional(),
+  scanError: z.string().optional(),
+});
+export type BrowserActivityEvent = z.infer<typeof BrowserActivityEventSchema>;
 
 export interface ScanHistoryQuery {
   page?: number;

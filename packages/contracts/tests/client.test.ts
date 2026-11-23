@@ -246,6 +246,18 @@ describe("TauriVergilClient & createVergilClient", () => {
       if (cmd === "submit_feedback") {
         return fbRes;
       }
+      if (cmd === "get_active_browser") {
+        return {
+          browserName: "Google Chrome",
+          windowTitle: "GitHub",
+          url: "https://github.com",
+          host: "github.com",
+          observedAt: "2026-11-23T08:00:00Z",
+        };
+      }
+      if (cmd === "get_recent_activity") {
+        return [];
+      }
       return undefined;
     });
 
@@ -258,6 +270,30 @@ describe("TauriVergilClient & createVergilClient", () => {
             provider: "OPENAI_COMPATIBLE",
             latencyMs: 12,
             message: "OK",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (target.endsWith("/triage/test")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            model: "laya-v1",
+            latencyMs: 18,
+            message: "Connected",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (target.endsWith("/triage")) {
+        return new Response(
+          JSON.stringify({
+            shouldScan: false,
+            decision: "SKIP_OFFICIAL_WHITELIST",
+            source: "LOCAL_GATE",
+            confidence: 0.99,
+            reasonVi: "Trang chính thức",
+            latencyMs: 1,
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -287,6 +323,10 @@ describe("TauriVergilClient & createVergilClient", () => {
       "OPENAI_COMPATIBLE",
     );
     expect((await desktopClient.testProviderConnection()).ok).toBe(true);
+    expect((await desktopClient.testLayaConnection()).ok).toBe(true);
+    expect((await desktopClient.triageUrl({ url: "https://github.com" })).shouldScan).toBe(false);
+    expect((await desktopClient.getActiveBrowser())?.browserName).toBe("Google Chrome");
+    expect(await desktopClient.getRecentActivity()).toEqual([]);
     expect((await desktopClient.listScans()).data).toHaveLength(1);
     expect(
       (

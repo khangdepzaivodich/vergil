@@ -26,5 +26,11 @@
       "binary": "antigravity",
       "isAvailable": true
     }
-  ]
+  ],
+  "layaTriage": {
+    "enabled": false,
+    "baseUrl": "",
+    "threshold": 0.45,
+    "hasApiKey": false
+  }
 }

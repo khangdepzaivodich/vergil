@@ -1,7 +1,9 @@
 import type { z } from "zod";
 import { VergilApiError } from "./errors.js";
 import {
+  ActiveBrowserSnapshotSchema,
   ApiErrorSchema,
+  BrowserActivityEventSchema,
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
@@ -11,11 +13,16 @@ import {
   ScanReportPageSchema,
   ScanReportSchema,
   ScanRequestSchema,
+  TestLayaResponseSchema,
   TestProviderRequestSchema,
   TestProviderResponseSchema,
   ThreatListPageSchema,
+  TriageRequestSchema,
+  TriageResponseSchema,
   UpdateProviderSettingsRequestSchema,
+  type ActiveBrowserSnapshot,
   type AlertUserAction,
+  type BrowserActivityEvent,
   type EntryPoint,
   type FeedbackRequestInput,
   type FeedbackResponse,
@@ -28,10 +35,13 @@ import {
   type ScanReport,
   type ScanReportPage,
   type ScanRequestInput,
+  type TestLayaResponse,
   type TestProviderRequest,
   type TestProviderResponse,
   type ThreatListPage,
   type ThreatSyncQuery,
+  type TriageRequest,
+  type TriageResponse,
   type UpdateProviderSettingsRequest,
 } from "./schemas.js";
 
@@ -57,6 +67,8 @@ export interface VergilClient {
     input?: TestProviderRequest,
     signal?: AbortSignal,
   ): Promise<TestProviderResponse>;
+  triageUrl(input: TriageRequest, signal?: AbortSignal): Promise<TriageResponse>;
+  testLayaConnection(signal?: AbortSignal): Promise<TestLayaResponse>;
 }
 
 export interface DesktopControlClient extends VergilClient {
@@ -65,6 +77,8 @@ export interface DesktopControlClient extends VergilClient {
   setProtectionMode(mode: ProtectionMode): Promise<ProtectionStatus>;
   resolveAlert(scanId: string, action: AlertUserAction): Promise<void>;
   getMonthlyStats(): Promise<MonthlyStats>;
+  getActiveBrowser(): Promise<ActiveBrowserSnapshot | null>;
+  getRecentActivity(): Promise<BrowserActivityEvent[]>;
 }
 
 export interface HttpVergilClientOptions {
@@ -213,6 +227,32 @@ export class HttpVergilClient implements VergilClient {
       path: "/api/v1/providers/test",
       body: validated,
       schema: TestProviderResponseSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
+  public async triageUrl(
+    input: TriageRequest,
+    signal?: AbortSignal,
+  ): Promise<TriageResponse> {
+    const validated = TriageRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/triage",
+      body: validated,
+      schema: TriageResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async testLayaConnection(signal?: AbortSignal): Promise<TestLayaResponse> {
+    return this.request({
+      method: "POST",
+      path: "/api/v1/triage/test",
+      body: {},
+      schema: TestLayaResponseSchema,
       idempotent: false,
       signal,
     });
@@ -397,6 +437,17 @@ export class TauriVergilClient implements DesktopControlClient {
     return this.httpFallback.testProviderConnection(input, signal);
   }
 
+  public triageUrl(
+    input: TriageRequest,
+    signal?: AbortSignal,
+  ): Promise<TriageResponse> {
+    return this.httpFallback.triageUrl(input, signal);
+  }
+
+  public testLayaConnection(signal?: AbortSignal): Promise<TestLayaResponse> {
+    return this.httpFallback.testLayaConnection(signal);
+  }
+
   public async getProtectionStatus(): Promise<ProtectionStatus> {
     const raw = await this.invoke<unknown>("get_protection_status");
     return ProtectionStatusSchema.parse(raw);
@@ -422,6 +473,17 @@ export class TauriVergilClient implements DesktopControlClient {
   public async getMonthlyStats(): Promise<MonthlyStats> {
     const raw = await this.invoke<unknown>("get_monthly_stats");
     return MonthlyStatsSchema.parse(raw);
+  }
+
+  public async getActiveBrowser(): Promise<ActiveBrowserSnapshot | null> {
+    const raw = await this.invoke<unknown>("get_active_browser");
+    if (raw === null || raw === undefined) return null;
+    return ActiveBrowserSnapshotSchema.parse(raw);
+  }
+
+  public async getRecentActivity(): Promise<BrowserActivityEvent[]> {
+    const raw = await this.invoke<unknown>("get_recent_activity");
+    return BrowserActivityEventSchema.array().parse(raw);
   }
 }
 
