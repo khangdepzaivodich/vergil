@@ -165,11 +165,14 @@ dependencies = [
 name = "backend-server"
 version = "0.1.0"
 dependencies = [
+ "agent-harness",
  "axum",
  "dotenvy",
+ "feedback-intel",
  "http-body-util",
  "metrics",
  "metrics-exporter-prometheus",
+ "scam-detectors",
  "serde",
  "serde_json",
  "sha2",
@@ -499,6 +502,19 @@ dependencies = [
 [[package]]
 name = "feedback-intel"
 version = "0.1.0"
+dependencies = [
+ "agent-harness",
+ "chrono",
+ "hex",
+ "serde_json",
+ "sha2",
+ "shared-contract",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -1811,6 +1827,19 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "scam-detectors"
 version = "0.1.0"
+dependencies = [
+ "agent-harness",
+ "async-trait",
+ "chrono",
+ "idna",
+ "regex",
+ "reqwest",
+ "serde",
+ "shared-contract",
+ "strsim",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "schannel"
@@ -2249,6 +2278,12 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
 ]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "subtle"

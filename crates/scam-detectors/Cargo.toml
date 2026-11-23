@@ -10,3 +10,14 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+agent-harness.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+idna.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+shared-contract.workspace = true
+strsim.workspace = true
+tokio.workspace = true
+url.workspace = true
