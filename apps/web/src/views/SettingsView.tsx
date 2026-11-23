@@ -1,11 +1,15 @@
 import { Moon, Sun } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauriRuntime } from "@vergil/contracts";
 
 interface Props {
   darkMode: boolean;
   onToggleDarkMode: (enabled: boolean) => void;
   uiOpacity: number;
   onChangeUiOpacity: (value: number) => void;
+  closeToTray: boolean;
+  onToggleCloseToTray: (enabled: boolean) => void;
 }
 
 export function SettingsView({
@@ -13,9 +17,36 @@ export function SettingsView({
   onToggleDarkMode,
   uiOpacity,
   onChangeUiOpacity,
+  closeToTray,
+  onToggleCloseToTray,
 }: Props) {
-  const [startWithWindows, setStartWithWindows] = useState<boolean>(true);
-  const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const inDesktop = isTauriRuntime();
+  const [startWithWindows, setStartWithWindows] = useState<boolean>(
+    () => localStorage.getItem("vergil:startWithWindows") === "true",
+  );
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    invoke<boolean>("get_start_with_windows")
+      .then((enabled) => {
+        setStartWithWindows(enabled);
+        localStorage.setItem("vergil:startWithWindows", String(enabled));
+      })
+      .catch(() => {});
+  }, [inDesktop]);
+
+  const handleToggleStartWithWindows = () => {
+    const next = !startWithWindows;
+    setStartWithWindows(next);
+    localStorage.setItem("vergil:startWithWindows", String(next));
+    if (inDesktop) {
+      invoke("set_start_with_windows", { enabled: next }).catch(() => {});
+    }
+  };
+
+  const setCloseToTray = (updater: (v: boolean) => boolean) => {
+    onToggleCloseToTray(updater(closeToTray));
+  };
 
   return (
     <div className="space-y-6">
@@ -115,7 +146,7 @@ export function SettingsView({
               type="button"
               role="switch"
               aria-checked={startWithWindows}
-              onClick={() => setStartWithWindows((v) => !v)}
+              onClick={handleToggleStartWithWindows}
               className={`win-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
                 startWithWindows ? "bg-zinc-900" : "bg-zinc-300 dark:bg-zinc-700"
               }`}
