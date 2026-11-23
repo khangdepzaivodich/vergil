@@ -1,40 +1,26 @@
-# Tasks: shared-contract — V1 (Production-Grade Foundation)
+# Tasks: agent-harness — V1
 
-## Task 1: Initialize Git repository and root monorepo configs
-- [x] Root `Cargo.toml` workspace + strict `[workspace.lints]` (`unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"`, `panic = "deny"`)
-- [x] `rust-toolchain.toml`, `rustfmt.toml`, `package.json`, `pnpm-workspace.yaml` (`allowBuilds`), `tsconfig.base.json`, `.editorconfig`, `.gitignore`, `.env.example`
+## Task 1: Config, Error types, and LLM Guardrails (TDD)
+- [x] Thêm `async-trait`, `reqwest` vào root `Cargo.toml` và cấu hình `crates/agent-harness/Cargo.toml`
+- [x] Triển khai `config.rs` (redacted `Debug`, global + per-agent provider config, budgets, retry policy) và `error.rs`
+- [x] Triển khai `guardrails.rs` (PII scrub, `<untrusted_data>` framing + escape thẻ đóng, prompt cap, JSON extraction, `AgentFinding` bounds validation)
+- [x] Unit tests trong `tests/guardrails_tests.rs` pass `5/5`
 
-## Task 2: Add PostgreSQL core migration, Docker, CI workflow, runbooks, and README
-- [x] `migrations/0001_init_core.sql` verified on PostgreSQL 16 (`scans`, `feedback`, `threats`)
-- [x] `Dockerfile` (multi-stage `cargo-chef`, non-root `vergil`, `HEALTHCHECK`) & `docker-compose.yml` (`docker compose config --quiet` passed)
-- [x] `.github/workflows/ci.yml`, `docs/runbooks/high-error-rate.md`, `docs/runbooks/db-readiness-failed.md`, `README.md`
+## Task 2: Pluggable Providers (`OpenAiCompatibleProvider`, `CliHarnessProvider`, `ProviderRegistry`) (TDD)
+- [x] Triển khai `provider/mod.rs` (`LlmProvider`, `LlmRequest`, `LlmImage`, `LlmJsonResponse`)
+- [x] Triển khai `provider/openai_compat.rs` (text + vision multimodal, JSON mode, semaphore, circuit breaker, bounded retry trong deadline, Prometheus metrics)
+- [x] Triển khai `provider/cli_harness.rs` (allowlisted `claude`/`codex`/`antigravity`, no shell, stdin prompt, timeout + `kill_on_drop`)
+- [x] Triển khai `provider/registry.rs` (default + per-agent override)
+- [x] Integration tests (`tests/openai_compat_tests.rs` `3/3`, `tests/cli_harness_tests.rs` `2/2`) pass 100%
 
-## Task 3: Build `crates/shared-contract` and golden JSON fixtures (TDD)
-- [x] 10 golden fixtures in `fixtures/contracts/*.json` pass round-trip serialize/deserialize without drift
-- [x] Boundary validation, SSRF guard (`validate_public_http_url`), and PII/secret redaction pass (`6/6` tests)
-- [x] `cargo clippy --workspace --all-targets -- -D warnings` passes with 0 warnings
+## Task 3: Agent Traits, Rule+AI Fusion & Parallel Orchestrator (TDD)
+- [x] Triển khai `agent.rs` (`ScamAgent`, `ExplainerAgent`, `AgentContext`, `ExplainerInput`, `ExplainerOutput`)
+- [x] Triển khai `fusion.rs` (`ThresholdProvider`, `RiskThresholds`, `RiskFusionPolicy`: whitelist suppression, hard-floor rules, confidence-weighted blend)
+- [x] Triển khai `orchestrator.rs` (parallel `JoinSet` `< 3600ms`, partial timeout degradation, deterministic Vietnamese fallback explainer, RED metrics)
+- [x] Tests (`tests/orchestrator_tests.rs` `3/3`): chứng minh chạy song song thật, partial timeout degradation, fallback explainer, fusion edge cases
 
-## Task 4: Build `packages/contracts` with Zod parity and dual-mode `VergilClient` (TDD)
-- [x] Zod v4 (`4.6.7`) schemas parse 100% of `fixtures/contracts/*.json`
-- [x] `HttpVergilClient` & `TauriVergilClient` pass `8/8` Vitest tests with `98.21%` line coverage (`>= 85%` gate)
-- [x] `pnpm audit --audit-level=high` reports 0 known vulnerabilities
-
-## Checkpoint: Cross-Language Contract Parity
-- [x] Rust `shared-contract` and TypeScript `@vergil/contracts` verified against identical golden fixtures
-
-## Task 5: Build production `crates/backend-server` foundation and placeholder backend crates (TDD)
-- [x] Placeholder crates (`agent-harness`, `scam-detectors`, `feedback-intel`)
-- [x] `backend-server` middleware (JSON/pretty tracing, `X-Request-Id`, `X-Entry-Point`, security headers, strict CORS, `10 MB` body cap, per-IP token-bucket rate limiter, constant-time `X-API-Key`, Prometheus RED `/metrics`, `/health/live`, `/health/ready`, `/health`, graceful shutdown)
-- [x] `8/8` Axum integration tests pass (`cargo test --workspace`)
-
-## Task 6: Scaffold `apps/web` (React + TS + Vite + Tailwind + ESLint)
-- [x] React 19 + TypeScript + Vite 6 + Tailwind 4 + ESLint 9 consuming `@vergil/contracts`
-- [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass cleanly
-
-## Task 7: Scaffold `apps/desktop` (Tauri v2 shell with strict CSP and IPC stubs)
-- [x] `apps/desktop/package.json`, `src-tauri/Cargo.toml` (path dep to `crates/shared-contract`), `tauri.conf.json` (strict CSP), `capabilities/default.json` (least-privilege), typed IPC command stubs, valid `icons/icon.png`
-- [ ] Local Windows `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` — pending 1-click install of **Windows 11 SDK** in Visual Studio Installer on this machine (manifest dependency resolution verified; automated on `windows-latest` in GitHub Actions `desktop-check`)
-
-## Checkpoint: Complete & GitHub-Ready
-- [x] Rust backend gates (`fmt`, `clippy`, `test`, `build`), JS/TS gates (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`), and PostgreSQL 16 migration all pass
-- [x] Clean atomic git commits on `main`, zero secrets tracked, ready to push to GitHub
+## Checkpoint: Complete & Verified
+- [x] `cargo fmt --all -- --check` pass
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` pass (0 warning)
+- [x] `cargo test --workspace` pass `27/27`
+- [x] Cập nhật `spec/capability-map.md`, `.env.example`, và commit sạch lên `main`

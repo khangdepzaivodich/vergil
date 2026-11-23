@@ -1,0 +1,258 @@
+use crate::error::HarnessError;
+use shared_contract::AgentKind;
+use std::collections::HashMap;
+use std::env;
+use std::fmt;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderKind {
+    OpenAiCompatible,
+    CliClaude,
+    CliCodex,
+    CliAntigravity,
+}
+
+impl ProviderKind {
+    pub fn parse_str(raw: &str) -> Result<Self, HarnessError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai_compatible" | "openai" => Ok(Self::OpenAiCompatible),
+            "cli_claude" | "claude" => Ok(Self::CliClaude),
+            "cli_codex" | "codex" => Ok(Self::CliCodex),
+            "cli_antigravity" | "antigravity" => Ok(Self::CliAntigravity),
+            other => Err(HarnessError::Config(format!(
+                "unsupported LLM provider '{other}'"
+            ))),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::CliClaude => "cli_claude",
+            Self::CliCodex => "cli_codex",
+            Self::CliAntigravity => "cli_antigravity",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct OpenAiCompatConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub vision_model: Option<String>,
+    pub use_json_schema_format: bool,
+}
+
+impl fmt::Debug for OpenAiCompatConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiCompatConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("vision_model", &self.vision_model)
+            .field("use_json_schema_format", &self.use_json_schema_format)
+            .finish()
+    }
+}
+
+impl OpenAiCompatConfig {
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn vision_or_default_model(&self) -> &str {
+        self.vision_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(&self.model)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CliHarnessConfig {
+    pub claude_bin: String,
+    pub codex_bin: String,
+    pub antigravity_bin: String,
+}
+
+impl Default for CliHarnessConfig {
+    fn default() -> Self {
+        Self {
+            claude_bin: "claude".to_owned(),
+            codex_bin: "codex".to_owned(),
+            antigravity_bin: "antigravity".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeBudgets {
+    pub specialist_timeout: Duration,
+    pub explainer_timeout: Duration,
+    pub total_pipeline_budget: Duration,
+    pub min_retry_margin: Duration,
+}
+
+impl Default for TimeBudgets {
+    fn default() -> Self {
+        Self {
+            specialist_timeout: Duration::from_millis(2200),
+            explainer_timeout: Duration::from_millis(1200),
+            total_pipeline_budget: Duration::from_millis(3600),
+            min_retry_margin: Duration::from_millis(800),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    pub max_retries: u8,
+    pub base_backoff: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 1,
+            base_backoff: Duration::from_millis(150),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HarnessConfig {
+    pub default_provider: ProviderKind,
+    pub agent_provider_overrides: HashMap<AgentKind, ProviderKind>,
+    pub openai_compat: OpenAiCompatConfig,
+    pub cli_harness: CliHarnessConfig,
+    pub budgets: TimeBudgets,
+    pub retry: RetryPolicy,
+    pub max_concurrent_llm_calls: usize,
+    pub circuit_failure_threshold: u32,
+    pub circuit_cooldown: Duration,
+}
+
+impl Default for HarnessConfig {
+    fn default() -> Self {
+        Self {
+            default_provider: ProviderKind::OpenAiCompatible,
+            agent_provider_overrides: HashMap::new(),
+            openai_compat: OpenAiCompatConfig {
+                base_url: String::new(),
+                api_key: String::new(),
+                model: String::new(),
+                vision_model: None,
+                use_json_schema_format: false,
+            },
+            cli_harness: CliHarnessConfig::default(),
+            budgets: TimeBudgets::default(),
+            retry: RetryPolicy::default(),
+            max_concurrent_llm_calls: 12,
+            circuit_failure_threshold: 5,
+            circuit_cooldown: Duration::from_secs(15),
+        }
+    }
+}
+
+impl HarnessConfig {
+    pub fn from_env() -> Result<Self, HarnessError> {
+        let mut cfg = Self::default();
+
+        if let Some(raw) = env_non_empty("LLM_PROVIDER") {
+            cfg.default_provider = ProviderKind::parse_str(&raw)?;
+        }
+
+        let override_pairs = [
+            ("LLM_PROVIDER_DOMAIN", AgentKind::Domain),
+            ("LLM_PROVIDER_CONTENT_CHAT", AgentKind::ContentChat),
+            ("LLM_PROVIDER_FORM_VISUAL", AgentKind::FormVisual),
+            ("LLM_PROVIDER_EXPLAINER", AgentKind::Explainer),
+        ];
+        for (var, kind) in override_pairs {
+            if let Some(raw) = env_non_empty(var) {
+                cfg.agent_provider_overrides
+                    .insert(kind, ProviderKind::parse_str(&raw)?);
+            }
+        }
+
+        cfg.openai_compat.base_url = env_non_empty("OPENAI_COMPAT_BASE_URL").unwrap_or_default();
+        cfg.openai_compat.api_key = env_non_empty("OPENAI_COMPAT_API_KEY").unwrap_or_default();
+        cfg.openai_compat.model = env_non_empty("OPENAI_COMPAT_MODEL").unwrap_or_default();
+        cfg.openai_compat.vision_model = env_non_empty("OPENAI_COMPAT_VISION_MODEL");
+
+        if let Some(bin) = env_non_empty("CLI_HARNESS_CLAUDE_BIN") {
+            cfg.cli_harness.claude_bin = bin;
+        }
+        if let Some(bin) = env_non_empty("CLI_HARNESS_CODEX_BIN") {
+            cfg.cli_harness.codex_bin = bin;
+        }
+        if let Some(bin) = env_non_empty("CLI_HARNESS_ANTIGRAVITY_BIN") {
+            cfg.cli_harness.antigravity_bin = bin;
+        }
+
+        cfg.budgets.specialist_timeout =
+            Duration::from_millis(parse_env_u64("HARNESS_SPECIALIST_TIMEOUT_MS", 2200)?);
+        cfg.budgets.explainer_timeout =
+            Duration::from_millis(parse_env_u64("HARNESS_EXPLAINER_TIMEOUT_MS", 1200)?);
+        cfg.budgets.total_pipeline_budget =
+            Duration::from_millis(parse_env_u64("HARNESS_TOTAL_BUDGET_MS", 3600)?);
+        cfg.max_concurrent_llm_calls =
+            usize::try_from(parse_env_u64("HARNESS_MAX_CONCURRENT_LLM_CALLS", 12)?).map_err(
+                |_| HarnessError::Config("HARNESS_MAX_CONCURRENT_LLM_CALLS overflow".to_owned()),
+            )?;
+
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), HarnessError> {
+        if self.max_concurrent_llm_calls == 0 {
+            return Err(HarnessError::Config(
+                "max_concurrent_llm_calls must be >= 1".to_owned(),
+            ));
+        }
+        if self.budgets.total_pipeline_budget.is_zero()
+            || self.budgets.specialist_timeout.is_zero()
+            || self.budgets.explainer_timeout.is_zero()
+        {
+            return Err(HarnessError::Config(
+                "time budgets must be greater than zero".to_owned(),
+            ));
+        }
+        if self.budgets.total_pipeline_budget > Duration::from_millis(4000) {
+            return Err(HarnessError::Config(
+                "total_pipeline_budget must not exceed 4000ms SLA".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn provider_for(&self, kind: AgentKind) -> ProviderKind {
+        self.agent_provider_overrides
+            .get(&kind)
+            .copied()
+            .unwrap_or(self.default_provider)
+    }
+}
+
+fn env_non_empty(var: &str) -> Option<String> {
+    env::var(var)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_env_u64(var: &str, default: u64) -> Result<u64, HarnessError> {
+    match env_non_empty(var) {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map_err(|err| HarnessError::Config(format!("invalid {var}: {err}"))),
+        None => Ok(default),
+    }
+}

@@ -1,7 +1,34 @@
 #![forbid(unsafe_code)]
 
-//! Placeholder crate for module `agent-harness` (SPEC-agent-harness.md).
-//! Will implement pluggable `LlmProvider` (OpenAI-compatible HTTP + CLI harness adapters),
-//! `<4s` parallel orchestration, strict JSON schema enforcement, retries, and guardrails.
+//! Multi-Agent execution harness for Vergil:
+//! - Pluggable `LlmProvider` (`OpenAiCompatibleProvider` + allowlisted `CliHarnessProvider`)
+//! - Global + per-agent provider routing via `ProviderRegistry`
+//! - Prompt-injection framing, PII scrubbing, strict JSON extraction & schema validation
+//! - Concurrency limiting, bounded retries within deadline, circuit breaker
+//! - Rule + AI risk fusion (`RiskFusionPolicy`) and `< 4s` parallel `Orchestrator`
 
-pub const MODULE_ID: &str = "agent-harness";
+pub mod agent;
+pub mod config;
+pub mod error;
+pub mod fusion;
+pub mod guardrails;
+pub mod orchestrator;
+pub mod provider;
+
+pub use agent::{AgentContext, ExplainerAgent, ExplainerInput, ExplainerOutput, ScamAgent};
+pub use config::{
+    CliHarnessConfig, HarnessConfig, OpenAiCompatConfig, ProviderKind, RetryPolicy, TimeBudgets,
+};
+pub use error::HarnessError;
+pub use fusion::{
+    DefaultThresholds, FusionOutcome, RiskFusionPolicy, RiskThresholds, ThresholdProvider,
+};
+pub use guardrails::{
+    extract_json_value, parse_typed_json, validate_agent_finding_bounds, wrap_untrusted,
+    MAX_PROMPT_CHARS,
+};
+pub use orchestrator::{fallback_explain, Orchestrator};
+pub use provider::{
+    CliHarnessKind, CliHarnessProvider, LlmImage, LlmJsonResponse, LlmProvider, LlmRequest,
+    OpenAiCompatibleProvider, ProviderRegistry,
+};

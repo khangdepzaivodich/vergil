@@ -70,7 +70,7 @@ pnpm run dev:desktop
 
 - [Capability Map (Tổng thể 6 module)](spec/capability-map.md)
 - [Spec: shared-contract (V1 — Implemented)](spec/SPEC-shared-contract.md)
-- [Spec: agent-harness (Khang — Draft)](spec/SPEC-agent-harness.md)
+- [Spec: agent-harness (Khang — Implemented)](spec/SPEC-agent-harness.md)
 - [Spec: scam-detectors (Khang — Draft)](spec/SPEC-scam-detectors.md)
 - [Spec: feedback-intel (Khang — Draft)](spec/SPEC-feedback-intel.md)
 - [Spec: desktop-watcher (Kỳ — Draft)](spec/SPEC-desktop-watcher.md)
