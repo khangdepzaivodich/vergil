@@ -15,9 +15,9 @@ const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8080";
 
 const PAGE_TITLES: Record<NavTab, string> = {
-  scan: "Kiểm tra an toàn",
-  history: "Lịch sử kiểm tra",
-  providers: "Kết nối AI & Agent Harness",
+  scan: "Kiểm tra",
+  history: "Lịch sử",
+  providers: "Kết nối AI",
 };
 
 export function App() {
@@ -68,20 +68,16 @@ export function App() {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        runtime={client.runtime}
         health={health}
         healthError={healthError}
         onRefreshHealth={() => refreshHealth()}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-13 shrink-0 items-center justify-between border-b border-zinc-200 px-8">
-          <h1 className="text-[15px] font-semibold tracking-tight text-zinc-900">
+        <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 px-8">
+          <h1 className="text-[14px] font-semibold tracking-tight text-zinc-900">
             {PAGE_TITLES[activeTab]}
           </h1>
-          <span className="font-mono text-xs text-zinc-400">
-            {API_BASE_URL || window.location.origin}
-          </span>
         </header>
 
         <main className="flex-1 overflow-y-auto px-8 py-6">

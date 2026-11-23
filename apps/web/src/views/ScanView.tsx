@@ -69,7 +69,7 @@ export function ScanView({ client, onOpenProviders }: Props) {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="inline-flex rounded-md border border-zinc-200 bg-zinc-100/80 p-0.5">
         <button
           type="button"
@@ -81,7 +81,7 @@ export function ScanView({ client, onOpenProviders }: Props) {
           }`}
         >
           <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Trang web (URL)</span>
+          <span>URL</span>
         </button>
         <button
           type="button"
@@ -93,7 +93,7 @@ export function ScanView({ client, onOpenProviders }: Props) {
           }`}
         >
           <FileWarning className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Tệp tải về / PDF</span>
+          <span>Tệp</span>
         </button>
       </div>
 
@@ -105,7 +105,7 @@ export function ScanView({ client, onOpenProviders }: Props) {
           <>
             <div className="space-y-1.5">
               <label htmlFor="scan-url" className="block text-xs font-medium text-zinc-700">
-                Địa chỉ trang web cần kiểm tra
+                URL
               </label>
               <input
                 id="scan-url"
@@ -120,14 +120,13 @@ export function ScanView({ client, onOpenProviders }: Props) {
 
             <div className="space-y-1.5">
               <label htmlFor="scan-text" className="block text-xs font-medium text-zinc-700">
-                Nội dung văn bản trang web (tùy chọn)
+                Văn bản trang (tùy chọn)
               </label>
               <textarea
                 id="scan-text"
                 rows={3}
                 value={pageText}
                 onChange={(e) => setPageText(e.target.value)}
-                placeholder="Dán nội dung hiển thị trên trang web để phân tích sâu hơn..."
                 className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
               />
             </div>
@@ -144,31 +143,27 @@ export function ScanView({ client, onOpenProviders }: Props) {
                 required
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                placeholder="TaiLieu.pdf"
+                placeholder="document.pdf"
                 className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
               />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="scan-pdf-text" className="block text-xs font-medium text-zinc-700">
-                Văn bản trích từ PDF (tùy chọn)
+                Nội dung PDF (tùy chọn)
               </label>
               <textarea
                 id="scan-pdf-text"
                 rows={3}
                 value={pdfText}
                 onChange={(e) => setPdfText(e.target.value)}
-                placeholder="Nội dung văn bản trích xuất từ tài liệu PDF..."
                 className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
               />
             </div>
           </>
         )}
 
-        <div className="flex items-center justify-between gap-3 pt-1">
-          <p className="text-xs text-zinc-500">
-            Vergil không đọc hay phân tích nội dung đoạn chat cá nhân.
-          </p>
+        <div className="flex justify-end pt-1">
           <button
             type="submit"
             disabled={scanning}

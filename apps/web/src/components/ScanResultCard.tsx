@@ -33,9 +33,7 @@ export function ScanResultCard({ report, client }: Props) {
         `fb:v1:${report.scanId}:${verdict}`,
       );
       setFeedbackNote(
-        res.replayed
-          ? "Phản hồi đã được ghi nhận trước đó."
-          : "Đã lưu phản hồi vào cơ sở dữ liệu.",
+        res.replayed ? "Đã ghi nhận trước đó." : "Đã lưu phản hồi.",
       );
     } catch (err: unknown) {
       if (err instanceof VergilApiError) {
@@ -50,13 +48,8 @@ export function ScanResultCard({ report, client }: Props) {
 
   return (
     <article className="rounded-lg border border-zinc-200 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-5 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <RiskBadge level={report.riskLevel} score={report.riskScore} />
-          <span className="font-mono text-xs text-zinc-500">
-            {report.recommendedAction}
-          </span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-5 py-3">
+        <RiskBadge level={report.riskLevel} score={report.riskScore} />
         <span className="font-mono text-xs text-zinc-500 tabular-nums">
           {report.totalLatencyMs} ms
         </span>

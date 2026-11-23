@@ -46,11 +46,8 @@ export function HistoryView({ client }: Props) {
   }, [loadHistory]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-zinc-500">
-          Danh sách các lượt kiểm tra đã lưu trong PostgreSQL.
-        </p>
+    <div className="space-y-4">
+      <div className="flex justify-end">
         <button
           type="button"
           onClick={() => void loadHistory()}
@@ -88,11 +85,8 @@ export function HistoryView({ client }: Props) {
           role="status"
           className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 py-14 text-center"
         >
-          <Clock className="h-7 w-7 text-zinc-400" aria-hidden="true" />
-          <p className="mt-2.5 text-sm font-medium text-zinc-900">Chưa có lịch sử kiểm tra</p>
-          <p className="mt-1 text-xs text-zinc-500">
-            Kết quả sau mỗi lần kiểm tra URL hoặc tệp sẽ xuất hiện tại đây.
-          </p>
+          <Clock className="h-6 w-6 text-zinc-400" aria-hidden="true" />
+          <p className="mt-2 text-xs font-medium text-zinc-600">Chưa có lịch sử</p>
         </div>
       )}
 
@@ -103,7 +97,6 @@ export function HistoryView({ client }: Props) {
               <tr className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
                 <th className="px-4 py-2.5">Mức độ</th>
                 <th className="px-4 py-2.5">Đối tượng</th>
-                <th className="px-4 py-2.5">Kênh</th>
                 <th className="px-4 py-2.5 text-right">Thời gian</th>
               </tr>
             </thead>
@@ -129,10 +122,9 @@ export function HistoryView({ client }: Props) {
                     <td className="px-4 py-2.5">
                       <RiskBadge level={item.riskLevel} score={item.riskScore} />
                     </td>
-                    <td className="max-w-xs truncate px-4 py-2.5 font-mono text-xs text-zinc-800">
+                    <td className="max-w-sm truncate px-4 py-2.5 font-mono text-xs text-zinc-800">
                       {item.targetPreview}
                     </td>
-                    <td className="px-4 py-2.5 text-xs text-zinc-500">{item.channel}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-xs text-zinc-500 tabular-nums">
                       {new Date(item.createdAt).toLocaleString("vi-VN")}
                     </td>

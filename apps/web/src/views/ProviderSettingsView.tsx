@@ -14,34 +14,18 @@ interface Props {
   onUpdated: () => void;
 }
 
-const PROVIDERS: ReadonlyArray<{ value: ProviderKind; label: string; hint: string }> = [
-  {
-    value: "OPENAI_COMPATIBLE",
-    label: "OpenAI-Compatible API",
-    hint: "OpenAI, Gemini OpenAI-compat, OpenRouter, Ollama / LM Studio (< 4s)",
-  },
-  {
-    value: "CLI_CLAUDE",
-    label: "Claude Code CLI",
-    hint: "Kết nối trực tiếp tiến trình CLI `claude` trên máy",
-  },
-  {
-    value: "CLI_CODEX",
-    label: "Codex CLI",
-    hint: "Kết nối trực tiếp tiến trình CLI `codex` trên máy",
-  },
-  {
-    value: "CLI_ANTIGRAVITY",
-    label: "Antigravity CLI",
-    hint: "Kết nối trực tiếp tiến trình CLI `antigravity` trên máy",
-  },
+const PROVIDERS: ReadonlyArray<{ value: ProviderKind; label: string }> = [
+  { value: "OPENAI_COMPATIBLE", label: "OpenAI-Compatible API" },
+  { value: "CLI_CLAUDE", label: "Claude CLI" },
+  { value: "CLI_CODEX", label: "Codex CLI" },
+  { value: "CLI_ANTIGRAVITY", label: "Antigravity CLI" },
 ];
 
 const AGENT_ROWS: ReadonlyArray<{ kind: AgentKind; label: string }> = [
-  { kind: "DOMAIN", label: "Domain Agent" },
-  { kind: "CONTENT_CHAT", label: "Content Agent (Web / PDF)" },
-  { kind: "FORM_VISUAL", label: "Form / Visual Agent" },
-  { kind: "EXPLAINER", label: "Explainer Agent" },
+  { kind: "DOMAIN", label: "Domain" },
+  { kind: "CONTENT_CHAT", label: "Content" },
+  { kind: "FORM_VISUAL", label: "Form / Visual" },
+  { kind: "EXPLAINER", label: "Explainer" },
 ];
 
 export function ProviderSettingsView({ client, onUpdated }: Props) {
@@ -76,7 +60,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
         if (err instanceof VergilApiError) {
           setLoadError(`${err.code}: ${err.message}`);
         } else {
-          setLoadError(err instanceof Error ? err.message : "Không thể tải cấu hình kết nối AI.");
+          setLoadError(err instanceof Error ? err.message : "Không thể tải cấu hình.");
         }
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -118,7 +102,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
       });
       setSettings(updated);
       setApiKey("");
-      setNotice({ kind: "success", text: "Đã cập nhật cấu hình kết nối AI." });
+      setNotice({ kind: "success", text: "Đã lưu." });
       onUpdated();
     } catch (err: unknown) {
       if (err instanceof VergilApiError) {
@@ -201,15 +185,9 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
   }
 
   return (
-    <form onSubmit={handleSave} className="space-y-7">
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-zinc-900">Provider mặc định</h2>
-          <p className="text-xs text-zinc-500">
-            Chọn nguồn AI chính dùng cho toàn bộ pipeline phân tích.
-          </p>
-        </div>
-
+    <form onSubmit={handleSave} className="space-y-6">
+      <section className="space-y-2.5">
+        <h2 className="text-[13px] font-semibold text-zinc-900">Provider</h2>
         <div className="divide-y divide-zinc-200 overflow-hidden rounded-lg border border-zinc-200 bg-white">
           {PROVIDERS.map((item) => {
             const cliInfo = settings?.cliHarnesses.find((c) => c.provider === item.value);
@@ -217,23 +195,20 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
             return (
               <label
                 key={item.value}
-                className={`flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors ${
+                className={`flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition-colors ${
                   checked ? "bg-zinc-50" : "hover:bg-zinc-50/60"
                 }`}
               >
-                <div className="flex items-start gap-3">
+                <div className="flex items-center gap-3">
                   <input
                     type="radio"
                     name="default-provider"
                     value={item.value}
                     checked={checked}
                     onChange={() => setDefaultProvider(item.value)}
-                    className="mt-0.5 h-4 w-4 accent-zinc-900"
+                    className="h-4 w-4 accent-zinc-900"
                   />
-                  <div>
-                    <p className="text-[13px] font-medium text-zinc-900">{item.label}</p>
-                    <p className="text-xs text-zinc-500">{item.hint}</p>
-                  </div>
+                  <span className="text-[13px] font-medium text-zinc-900">{item.label}</span>
                 </div>
                 {cliInfo && (
                   <span
@@ -243,7 +218,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
                         : "border-zinc-200 bg-zinc-50 text-zinc-500"
                     }`}
                   >
-                    {cliInfo.isAvailable ? `${cliInfo.binary}: sẵn sàng` : "chưa cài"}
+                    {cliInfo.isAvailable ? "sẵn sàng" : "chưa cài"}
                   </span>
                 )}
               </label>
@@ -252,24 +227,19 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
         </div>
       </section>
 
-      <section className="space-y-3">
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-[14px] font-semibold text-zinc-900">OpenAI-Compatible API</h2>
-            <p className="text-xs text-zinc-500">
-              API key chỉ lưu trong bộ nhớ máy chủ, không bao giờ hiển thị lại khóa gốc.
-            </p>
-          </div>
+          <h2 className="text-[13px] font-semibold text-zinc-900">OpenAI-Compatible</h2>
           {settings?.openaiCompat.hasApiKey && (
-            <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-zinc-700">
-              Key: {settings.openaiCompat.apiKeyHint ?? "đã lưu"}
+            <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-zinc-600">
+              {settings.openaiCompat.apiKeyHint ?? "đã lưu"}
             </span>
           )}
         </div>
 
         <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
-          <div className="grid items-center gap-2 px-4 py-3 sm:grid-cols-3">
-            <label htmlFor="compat-base-url" className="text-[13px] font-medium text-zinc-700">
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="compat-base-url" className="text-[13px] text-zinc-700">
               Base URL
             </label>
             <input
@@ -282,8 +252,8 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-3 sm:grid-cols-3">
-            <label htmlFor="compat-api-key" className="text-[13px] font-medium text-zinc-700">
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="compat-api-key" className="text-[13px] text-zinc-700">
               API Key
             </label>
             <input
@@ -292,14 +262,14 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
               autoComplete="off"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder={settings?.openaiCompat.hasApiKey ? "Để trống để giữ nguyên khóa cũ" : "sk-..."}
+              placeholder={settings?.openaiCompat.hasApiKey ? "Giữ nguyên khóa cũ" : "sk-..."}
               className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-3 sm:grid-cols-3">
-            <label htmlFor="compat-model" className="text-[13px] font-medium text-zinc-700">
-              Text Model
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="compat-model" className="text-[13px] text-zinc-700">
+              Model
             </label>
             <input
               id="compat-model"
@@ -311,8 +281,8 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-3 sm:grid-cols-3">
-            <label htmlFor="compat-vision" className="text-[13px] font-medium text-zinc-700">
+          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <label htmlFor="compat-vision" className="text-[13px] text-zinc-700">
               Vision Model
             </label>
             <input
@@ -320,7 +290,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
               type="text"
               value={visionModel}
               onChange={(e) => setVisionModel(e.target.value)}
-              placeholder="Tùy chọn (mặc định dùng Text Model)"
+              placeholder="Tùy chọn"
               className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
             />
           </div>
@@ -329,12 +299,12 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
 
       <details className="rounded-lg border border-zinc-200 bg-white px-4 py-3">
         <summary className="cursor-pointer text-[13px] font-medium text-zinc-800">
-          Ghi đè Provider theo từng Agent
+          Ghi đè theo Agent
         </summary>
         <div className="mt-3 divide-y divide-zinc-100">
           {AGENT_ROWS.map(({ kind, label }) => (
-            <div key={kind} className="grid items-center gap-2 py-2.5 sm:grid-cols-3">
-              <label htmlFor={`override-${kind}`} className="text-xs font-medium text-zinc-600">
+            <div key={kind} className="grid items-center gap-2 py-2 sm:grid-cols-3">
+              <label htmlFor={`override-${kind}`} className="text-xs text-zinc-600">
                 {label}
               </label>
               <select
@@ -343,7 +313,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
                 onChange={(e) => handleOverrideChange(kind, e.target.value)}
                 className="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 sm:col-span-2"
               >
-                <option value="">Kế thừa mặc định</option>
+                <option value="">Mặc định</option>
                 {PROVIDERS.map((p) => (
                   <option key={p.value} value={p.value}>
                     {p.label}
@@ -361,7 +331,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
           disabled={saving}
           className="rounded-md bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
         >
-          {saving ? "Đang lưu..." : "Lưu thay đổi"}
+          {saving ? "Đang lưu..." : "Lưu"}
         </button>
         <button
           type="button"
@@ -400,8 +370,7 @@ export function ProviderSettingsView({ client, onUpdated }: Props) {
           )}
           <div>
             <p className="font-medium tabular-nums">
-              {testResult.ok ? "Kết nối thành công" : "Kết nối thất bại"} · {testResult.provider} ·{" "}
-              {testResult.latencyMs} ms
+              {testResult.ok ? "Thành công" : "Thất bại"} · {testResult.latencyMs} ms
             </p>
             <p className="mt-0.5 font-mono text-[11px] opacity-90">{testResult.message}</p>
           </div>
