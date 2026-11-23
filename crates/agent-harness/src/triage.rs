@@ -1,12 +1,26 @@
 use crate::config::LayaTriageConfig;
 use crate::error::HarnessError;
 use async_trait::async_trait;
+use laya::{Answer, QType, Question, RLAgent};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shared_contract::{redact_sensitive_text, TestLayaResponse, ThreatListKind};
 use std::collections::BTreeMap;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
+
+const CHECKPOINT_FILES: &[&str] = &[
+    "rl_agent_config.json",
+    "encoder/config.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+    "model.safetensors",
+];
 
 /// Read-only community threat lookup implemented by `feedback-intel` and consumed
 /// by triage pre-filtering, `DomainAgent`, and `RiskFusionPolicy` without circular deps.
@@ -44,6 +58,421 @@ pub struct LayaTriageVerdict {
     pub latency_ms: u32,
 }
 
+/// Resolves the Hugging Face repo ID for a Laya checkpoint variant.
+pub fn resolve_hf_repo(variant: &str) -> Result<(&'static str, &'static str), HarnessError> {
+    match variant.trim().to_ascii_lowercase().as_str() {
+        "" | "multilingual" | "laya-multilingual" => {
+            Ok(("convaiinnovations/laya-multilingual", "laya-multilingual"))
+        }
+        "typed-decisions" | "laya-typed-decisions" | "english" => Ok((
+            "convaiinnovations/laya-typed-decisions",
+            "laya-typed-decisions",
+        )),
+        other => Err(HarnessError::Config(format!(
+            "unsupported Laya variant '{other}' (expected 'multilingual' or 'typed-decisions')"
+        ))),
+    }
+}
+
+/// Resolves the cross-platform local cache directory for embedded Laya weights
+/// (uses `%LOCALAPPDATA%\vergil\models` on Windows so it works without `$HOME`).
+pub fn resolve_local_model_dir(cfg: &LayaTriageConfig) -> Result<(String, PathBuf), HarnessError> {
+    if let Some(explicit) = cfg
+        .model_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(("local-custom".to_owned(), PathBuf::from(explicit)));
+    }
+
+    let (hf_repo, dir_name) = resolve_hf_repo(&cfg.variant)?;
+    let cache_root = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("vergil").join("models"))
+        .or_else(|| {
+            env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("vergil").join("models"))
+        })
+        .or_else(|| {
+            env::var_os("USERPROFILE")
+                .or_else(|| env::var_os("HOME"))
+                .map(|h| {
+                    PathBuf::from(h)
+                        .join(".cache")
+                        .join("vergil")
+                        .join("models")
+                })
+        })
+        .ok_or_else(|| {
+            HarnessError::Config(
+                "cannot resolve local model cache dir; set LAYA_MODEL_DIR or LOCALAPPDATA"
+                    .to_owned(),
+            )
+        })?;
+
+    Ok((hf_repo.to_owned(), cache_root.join(dir_name)))
+}
+
+#[must_use]
+pub fn is_checkpoint_complete(dir: &Path) -> bool {
+    CHECKPOINT_FILES.iter().all(|rel| dir.join(rel).is_file())
+}
+
+#[must_use]
+pub fn is_local_laya_checkpoint_ready(cfg: &LayaTriageConfig) -> bool {
+    resolve_local_model_dir(cfg).is_ok_and(|(_, dir)| is_checkpoint_complete(&dir))
+}
+
+struct LoadedLocalModel {
+    dir: PathBuf,
+    label: String,
+    agent: Arc<RLAgent>,
+}
+
+/// Embedded pure-Rust Laya System 1 inference engine (`laya-rs2` on `candle`).
+/// Downloads missing checkpoint files atomically once into the local cache directory,
+/// loads weights into memory once, and executes non-autoregressive forward passes on
+/// `tokio::task::spawn_blocking` with zero external servers or API keys.
+#[derive(Default)]
+pub struct LocalLayaRuntime {
+    loaded: Mutex<Option<LoadedLocalModel>>,
+}
+
+impl LocalLayaRuntime {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            loaded: Mutex::new(None),
+        }
+    }
+
+    async fn ensure_loaded(
+        &self,
+        cfg: &LayaTriageConfig,
+    ) -> Result<(String, Arc<RLAgent>), HarnessError> {
+        let (label, target_dir) = resolve_local_model_dir(cfg)?;
+
+        let mut guard = self.loaded.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            if existing.dir == target_dir {
+                return Ok((existing.label.clone(), Arc::clone(&existing.agent)));
+            }
+        }
+
+        if !is_checkpoint_complete(&target_dir) {
+            if cfg.model_dir.is_some() {
+                return Err(HarnessError::Config(format!(
+                    "LAYA_MODEL_DIR '{}' is missing required checkpoint files",
+                    target_dir.display()
+                )));
+            }
+            let (hf_repo, _) = resolve_hf_repo(&cfg.variant)?;
+            download_checkpoint(hf_repo, &target_dir).await?;
+        }
+
+        let load_dir = target_dir.clone();
+        tracing::info!(
+            event = "laya_local_loading",
+            model = %label,
+            dir = %load_dir.display(),
+            "loading embedded Laya System 1 weights into memory"
+        );
+        let agent = tokio::task::spawn_blocking(move || RLAgent::load(&load_dir))
+            .await
+            .map_err(|err| HarnessError::Provider {
+                retryable: false,
+                message: format!("Laya loader task panicked: {err}"),
+            })?
+            .map_err(|err| HarnessError::Provider {
+                retryable: false,
+                message: format!("failed to load local Laya checkpoint: {err}"),
+            })?;
+
+        let arc = Arc::new(agent);
+        *guard = Some(LoadedLocalModel {
+            dir: target_dir,
+            label: label.clone(),
+            agent: Arc::clone(&arc),
+        });
+        tracing::info!(
+            event = "laya_local_ready",
+            model = %label,
+            "embedded Laya System 1 engine ready"
+        );
+        Ok((label, arc))
+    }
+
+    pub async fn warmup(&self, cfg: &LayaTriageConfig) -> Result<String, HarnessError> {
+        let (label, _) = self.ensure_loaded(cfg).await?;
+        Ok(label)
+    }
+
+    pub async fn evaluate(
+        &self,
+        cfg: &LayaTriageConfig,
+        input: &LayaTriageInput<'_>,
+    ) -> Result<LayaTriageVerdict, HarnessError> {
+        let (label, agent) = self.ensure_loaded(cfg).await?;
+        let started = Instant::now();
+        let state = build_triage_state(input);
+        let questions = build_local_questions();
+        let threshold = cfg.threshold;
+
+        let answers = tokio::task::spawn_blocking(move || agent.system_one(&state, &questions))
+            .await
+            .map_err(|err| HarnessError::Provider {
+                retryable: false,
+                message: format!("Laya inference task failed: {err}"),
+            })?
+            .map_err(|err| HarnessError::Provider {
+                retryable: false,
+                message: format!("Laya local inference error: {err}"),
+            })?;
+
+        let mut site_category = "unknown".to_owned();
+        let mut choice_conf: Option<f64> = None;
+        let mut benign_prob: Option<f64> = None;
+
+        for (qid, ans) in answers {
+            if qid == "site_category" {
+                if let Answer::Choice {
+                    choice,
+                    probabilities,
+                    confidence,
+                    ..
+                } = ans
+                {
+                    site_category = choice;
+                    choice_conf = Some(f64::from(confidence));
+                    for (label, prob) in probabilities {
+                        if label == "benign_routine" {
+                            benign_prob = Some(f64::from(prob).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+
+        let scan_probability = benign_prob
+            .map(|p_benign| (1.0 - p_benign).clamp(0.0, 1.0))
+            .ok_or_else(|| {
+                HarnessError::SchemaViolation(
+                    "local Laya inference did not return site_category probabilities".to_owned(),
+                )
+            })?;
+        let confidence = choice_conf
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| (scan_probability - 0.5).abs() * 2.0)
+            .clamp(0.0, 1.0);
+        let should_scan = scan_probability >= threshold || site_category != "benign_routine";
+
+        Ok(LayaTriageVerdict {
+            should_scan,
+            scan_probability,
+            site_category,
+            confidence,
+            model: Some(label),
+            latency_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub async fn test_connection(&self, cfg: &LayaTriageConfig) -> TestLayaResponse {
+        let started = Instant::now();
+        let probe = LayaTriageInput {
+            url: "https://example.com/docs/getting-started",
+            host: "example.com",
+            window_title: Some("Getting Started Documentation"),
+            browser_name: Some("Brave"),
+            page_excerpt: None,
+        };
+        match self.evaluate(cfg, &probe).await {
+            Ok(verdict) => TestLayaResponse {
+                ok: true,
+                model: verdict.model,
+                latency_ms: verdict.latency_ms,
+                message: format!(
+                    "Embedded Laya local inference OK (risk_prob={:.2}, category={})",
+                    verdict.scan_probability, verdict.site_category
+                ),
+            },
+            Err(err) => TestLayaResponse {
+                ok: false,
+                model: None,
+                latency_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+                message: err.to_string(),
+            },
+        }
+    }
+}
+
+async fn download_checkpoint(hf_repo: &str, target_dir: &Path) -> Result<(), HarnessError> {
+    if env::var_os("LAYA_OFFLINE").is_some() {
+        return Err(HarnessError::Config(format!(
+            "local Laya checkpoint missing in '{}' and LAYA_OFFLINE is set",
+            target_dir.display()
+        )));
+    }
+
+    tokio::fs::create_dir_all(target_dir)
+        .await
+        .map_err(|err| HarnessError::Provider {
+            retryable: false,
+            message: format!(
+                "failed to create Laya cache dir '{}': {err}",
+                target_dir.display()
+            ),
+        })?;
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .user_agent("VergilLayaDownloader/0.1")
+        .build()
+        .map_err(|err| HarnessError::Config(format!("failed to build downloader client: {err}")))?;
+
+    for rel in CHECKPOINT_FILES {
+        let dest = target_dir.join(rel);
+        if dest.is_file() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|err| HarnessError::Provider {
+                    retryable: false,
+                    message: format!("failed to create '{}': {err}", parent.display()),
+                })?;
+        }
+        let part = dest.with_extension(match dest.extension() {
+            Some(ext) => format!("{}.part", ext.to_string_lossy()),
+            None => "part".to_owned(),
+        });
+        let url = format!("https://huggingface.co/{hf_repo}/resolve/main/{rel}");
+        tracing::info!(
+            event = "laya_checkpoint_downloading",
+            repo = %hf_repo,
+            file = %rel,
+            "downloading Laya checkpoint file"
+        );
+
+        let mut resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|err| HarnessError::Provider {
+                retryable: true,
+                message: format!("failed to download {url}: {err}"),
+            })?;
+        if !resp.status().is_success() {
+            return Err(HarnessError::Provider {
+                retryable: resp.status().is_server_error(),
+                message: format!(
+                    "Hugging Face returned HTTP {} for {url}",
+                    resp.status().as_u16()
+                ),
+            });
+        }
+        let expected_len = resp.content_length();
+        let mut file =
+            tokio::fs::File::create(&part)
+                .await
+                .map_err(|err| HarnessError::Provider {
+                    retryable: false,
+                    message: format!("failed to create '{}': {err}", part.display()),
+                })?;
+        let mut written: u64 = 0;
+        while let Some(chunk) = resp.chunk().await.map_err(|err| HarnessError::Provider {
+            retryable: true,
+            message: format!("failed while streaming {url}: {err}"),
+        })? {
+            file.write_all(&chunk)
+                .await
+                .map_err(|err| HarnessError::Provider {
+                    retryable: false,
+                    message: format!("failed writing '{}': {err}", part.display()),
+                })?;
+            written = written.saturating_add(chunk.len() as u64);
+        }
+        file.flush().await.map_err(|err| HarnessError::Provider {
+            retryable: false,
+            message: format!("failed flushing '{}': {err}", part.display()),
+        })?;
+        drop(file);
+
+        if let Some(expected) = expected_len {
+            if written != expected {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(HarnessError::Provider {
+                    retryable: true,
+                    message: format!(
+                        "incomplete download for {rel}: got {written} bytes, expected {expected}"
+                    ),
+                });
+            }
+        }
+        tokio::fs::rename(&part, &dest)
+            .await
+            .map_err(|err| HarnessError::Provider {
+                retryable: false,
+                message: format!(
+                    "failed renaming checkpoint file '{}': {err}",
+                    dest.display()
+                ),
+            })?;
+        tracing::info!(
+            event = "laya_checkpoint_file_ready",
+            file = %rel,
+            bytes = written,
+            "downloaded Laya checkpoint file"
+        );
+    }
+
+    Ok(())
+}
+
+fn build_triage_state(input: &LayaTriageInput<'_>) -> Value {
+    let mut lines = vec![
+        format!("URL: {}", redact_sensitive_text(input.url)),
+        format!("Domain: {}", input.host),
+    ];
+    if let Some(title) = input.window_title.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Title: {}", redact_sensitive_text(title)));
+    }
+    if let Some(excerpt) = input.page_excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Content: {}", redact_sensitive_text(excerpt)));
+    }
+    Value::String(lines.join("\n"))
+}
+
+fn build_local_questions() -> Vec<(String, Question)> {
+    vec![(
+        "site_category".to_owned(),
+        Question {
+            qtype: QType::Choice,
+            instructions: "What kind of webpage is this?".to_owned(),
+            choice_criteria: vec![
+                (
+                    "benign_routine".to_owned(),
+                    Some("News article, blog post, recipe, technical documentation, wiki, education, video, or entertainment".to_owned()),
+                ),
+                (
+                    "sensitive_financial".to_owned(),
+                    Some("Login page, online banking, e-wallet, payment checkout, tax portal, or government account".to_owned()),
+                ),
+                (
+                    "scam_or_phishing".to_owned(),
+                    Some("Prize giveaway, urgent account suspension warning, OTP or card verification request, or urgent money transfer".to_owned()),
+                ),
+            ],
+            score_criteria: Vec::new(),
+            noul_true: None,
+            noul_false: None,
+        },
+    )]
+}
+
 #[derive(Debug, Serialize)]
 struct SystemOneRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,10 +498,7 @@ struct SystemOneAnswer {
     confidence: Option<f64>,
 }
 
-/// Wire-compatible HTTP client for open-source **Laya System 1** (`POST /v1/systemone`,
-/// compatible with `convaiinnovations/laya`, `laya-serve`, `laya-rs`, `laya-system-one`).
-/// Evaluates active browser pages in a single non-autoregressive forward pass to filter out
-/// routine benign sites before invoking the multi-agent LLM pipeline.
+/// Optional HTTP client for an external `/v1/systemone` server (`LayaMode::RemoteHttp`).
 pub struct LayaSystemOneClient {
     config: LayaTriageConfig,
     http: Client,
@@ -111,14 +537,7 @@ impl LayaSystemOneClient {
     ) -> Result<LayaTriageVerdict, HarnessError> {
         let endpoint = self.endpoint_url()?;
         let started = Instant::now();
-
-        let state = json!({
-            "url": redact_sensitive_text(input.url),
-            "host": input.host,
-            "windowTitle": input.window_title.map(redact_sensitive_text).unwrap_or_default(),
-            "browser": input.browser_name.unwrap_or(""),
-            "excerpt": input.page_excerpt.map(redact_sensitive_text).unwrap_or_default(),
-        });
+        let state = build_triage_state(input);
 
         let mut questions = BTreeMap::new();
         questions.insert(
@@ -205,7 +624,6 @@ impl LayaSystemOneClient {
             .clamp(0.0, 1.0);
 
         let should_scan = noul_prob >= self.config.threshold || site_category != "benign_routine";
-
         let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
 
         Ok(LayaTriageVerdict {

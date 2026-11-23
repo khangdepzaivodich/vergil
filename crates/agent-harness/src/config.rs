@@ -124,9 +124,31 @@ impl Default for RetryPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LayaMode {
+    #[default]
+    LocalEmbedded,
+    RemoteHttp,
+}
+
+impl LayaMode {
+    pub fn parse_str(raw: &str) -> Result<Self, HarnessError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "local" | "local_embedded" | "embedded" => Ok(Self::LocalEmbedded),
+            "remote" | "remote_http" | "http" => Ok(Self::RemoteHttp),
+            other => Err(HarnessError::Config(format!(
+                "unsupported LAYA_MODE '{other}' (expected local_embedded or remote_http)"
+            ))),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct LayaTriageConfig {
     pub enabled: bool,
+    pub mode: LayaMode,
+    pub variant: String,
+    pub model_dir: Option<String>,
     pub base_url: String,
     pub api_key: String,
     pub model: Option<String>,
@@ -138,6 +160,9 @@ impl fmt::Debug for LayaTriageConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LayaTriageConfig")
             .field("enabled", &self.enabled)
+            .field("mode", &self.mode)
+            .field("variant", &self.variant)
+            .field("model_dir", &self.model_dir)
             .field("base_url", &self.base_url)
             .field("api_key", &"[REDACTED]")
             .field("model", &self.model)
@@ -151,11 +176,14 @@ impl Default for LayaTriageConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: LayaMode::LocalEmbedded,
+            variant: "multilingual".to_owned(),
+            model_dir: None,
             base_url: String::new(),
             api_key: String::new(),
             model: None,
             threshold: 0.45,
-            timeout: Duration::from_millis(900),
+            timeout: Duration::from_millis(4000),
         }
     }
 }
@@ -163,7 +191,13 @@ impl Default for LayaTriageConfig {
 impl LayaTriageConfig {
     #[must_use]
     pub fn is_configured(&self) -> bool {
-        self.enabled && !self.base_url.trim().is_empty()
+        if !self.enabled {
+            return false;
+        }
+        match self.mode {
+            LayaMode::LocalEmbedded => !self.variant.trim().is_empty() || self.model_dir.is_some(),
+            LayaMode::RemoteHttp => !self.base_url.trim().is_empty(),
+        }
     }
 }
 
@@ -243,16 +277,30 @@ impl HarnessConfig {
         cfg.laya_triage.base_url = env_non_empty("LAYA_BASE_URL").unwrap_or_default();
         cfg.laya_triage.api_key = env_non_empty("LAYA_API_KEY").unwrap_or_default();
         cfg.laya_triage.model = env_non_empty("LAYA_MODEL");
+        cfg.laya_triage.model_dir = env_non_empty("LAYA_MODEL_DIR");
+        if let Some(variant) = env_non_empty("LAYA_VARIANT") {
+            cfg.laya_triage.variant = variant;
+        }
+        cfg.laya_triage.mode = match env_non_empty("LAYA_MODE") {
+            Some(raw) => LayaMode::parse_str(&raw)?,
+            None if !cfg.laya_triage.base_url.is_empty() => LayaMode::RemoteHttp,
+            None => LayaMode::LocalEmbedded,
+        };
         cfg.laya_triage.enabled = match env_non_empty("LAYA_TRIAGE_ENABLED") {
             Some(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
-            None => !cfg.laya_triage.base_url.is_empty(),
+            None => !cfg.laya_triage.base_url.is_empty() || cfg.laya_triage.model_dir.is_some(),
         };
         if let Some(raw_threshold) = env_non_empty("LAYA_SCAN_THRESHOLD") {
             cfg.laya_triage.threshold = raw_threshold.parse::<f64>().map_err(|err| {
                 HarnessError::Config(format!("invalid LAYA_SCAN_THRESHOLD: {err}"))
             })?;
         }
-        cfg.laya_triage.timeout = Duration::from_millis(parse_env_u64("LAYA_TIMEOUT_MS", 900)?);
+        let default_laya_timeout_ms = match cfg.laya_triage.mode {
+            LayaMode::LocalEmbedded => 4000,
+            LayaMode::RemoteHttp => 900,
+        };
+        cfg.laya_triage.timeout =
+            Duration::from_millis(parse_env_u64("LAYA_TIMEOUT_MS", default_laya_timeout_ms)?);
 
         cfg.budgets.specialist_timeout =
             Duration::from_millis(parse_env_u64("HARNESS_SPECIALIST_TIMEOUT_MS", 2200)?);

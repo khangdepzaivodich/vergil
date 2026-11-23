@@ -461,6 +461,7 @@ async fn triage_endpoint_filters_benign_sites_and_integrates_laya_system_one() -
                     json!({
                         "layaTriage": {
                             "enabled": true,
+                            "mode": "REMOTE_HTTP",
                             "baseUrl": laya_server.uri(),
                             "model": "laya-local",
                             "threshold": 0.45

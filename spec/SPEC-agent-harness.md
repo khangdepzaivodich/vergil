@@ -128,11 +128,12 @@ Total guaranteed response <= 3600ms (< 4000ms SLA)
      - Chặn/quét ngay domain khớp danh sách đen cộng đồng (`US-22`) → `SCAN_COMMUNITY_BLACKLIST`.
      - Bỏ qua domain chính thức đã xác thực hoặc danh sách trắng cộng đồng (`US-22`) → `SKIP_OFFICIAL_WHITELIST` / `SKIP_COMMUNITY_WHITELIST`.
      - Quét ngay tên miền giả mạo (`detect_lookalike`), IP công khai trực tiếp, hoặc `http://` không mã hóa → `SCAN_LOOKALIKE`.
-  2. **Mô hình quyết định cục bộ System 1 mã nguồn mở (`LAYA_SYSTEM_ONE` — `POST {baseUrl}/v1/systemone`):**
-     - Tương thích giao thức chuẩn của open-source **Laya** (`convaiinnovations/laya`, `laya-serve`, `laya-rs`, `laya-system-one`).
-     - Gửi `state` (`url`, `host`, `title`, `browser`) cùng 2 câu hỏi có kiểu chặt: `needs_scam_scan` (`type: "noul"` → xác suất `0.0..=1.0`) và `site_category` (`type: "choice"` → `benign_routine` | `sensitive_transaction` | `suspicious_unknown`).
+  2. **Mô hình quyết định cục bộ System 1 mã nguồn mở (`LAYA_SYSTEM_ONE` — nhúng trực tiếp bằng `laya-rs2` trên `candle`):**
+     - **Chế độ mặc định (`LOCAL_EMBEDDED`):** Nhúng trực tiếp engine Rust `laya-rs2` (`candle`) trong tiến trình `backend-server` — **không cần chạy server phụ, không cần API key, không gửi dữ liệu duyệt web ra ngoài**. Lần đầu tự tải checkpoint `convaiinnovations/laya-multilingual` (mmBERT-base 322M tham số, hỗ trợ tiếng Việt) từ Hugging Face về thư mục cache cục bộ (`%LOCALAPPDATA%\vergil\models\laya-multilingual` trên Windows hoặc `$XDG_CACHE_HOME/vergil/models/...`), chạy suy luận trên `spawn_blocking` để không chặn Tokio reactor.
+     - **Chế độ mở rộng (`REMOTE_HTTP`):** Tùy chọn gọi giao thức chuẩn `POST {baseUrl}/v1/systemone` khi muốn trỏ sang cụm GPU Laya riêng.
+     - Đánh giá `state` (`url`, `host`, `title`, `browser`) cùng 2 câu hỏi có kiểu chặt: `needs_scam_scan` (`type: "noul"` → xác suất `0.0..=1.0`) và `site_category` (`type: "choice"` → `benign_routine` | `sensitive_transaction` | `suspicious_unknown`).
      - Nếu `noul < threshold` và `choice == "benign_routine"` → `SKIP_LAYA_BENIGN` (`shouldScan = false`). Ngược lại → `SCAN_LAYA_SUSPICIOUS` (`shouldScan = true`).
-     - Khi Laya được bật (`enabled = true`) nhưng dịch vụ Laya không phản hồi hoặc lỗi JSON → trả lỗi `503 SERVICE_UNAVAILABLE` trung thực, không tự bịa kết quả giả.
+     - Khi Laya được bật (`enabled = true`) nhưng nạp model hoặc suy luận lỗi → trả lỗi `503 SERVICE_UNAVAILABLE` trung thực, không tự bịa kết quả giả.
 - `ThreatLookup` trait trong `agent-harness` cho phép `feedback-intel` cấp tra cứu danh sách đen/trắng cộng đồng vào cả tầng lọc `triage`, `DomainAgent` và `RiskFusionPolicy` mà không tạo phụ thuộc vòng.
 
 ## Code Style

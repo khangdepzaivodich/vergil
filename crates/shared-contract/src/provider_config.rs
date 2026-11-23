@@ -33,10 +33,24 @@ pub struct CliHarnessStatus {
     pub is_available: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LayaModeDto {
+    #[default]
+    LocalEmbedded,
+    RemoteHttp,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayaTriageSettingsView {
     pub enabled: bool,
+    #[serde(default)]
+    pub mode: LayaModeDto,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub model_ready: bool,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -50,6 +64,9 @@ impl Default for LayaTriageSettingsView {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: LayaModeDto::LocalEmbedded,
+            variant: "multilingual".to_owned(),
+            model_ready: false,
             base_url: String::new(),
             model: None,
             threshold: 0.45,
@@ -89,6 +106,10 @@ pub struct OpenAiCompatSettingsUpdate {
 pub struct LayaTriageSettingsUpdate {
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub mode: Option<LayaModeDto>,
+    #[serde(default)]
+    pub variant: Option<String>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]

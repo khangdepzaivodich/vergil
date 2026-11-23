@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   VergilApiError,
   type AgentKind,
+  type LayaMode,
   type ProviderKind,
   type ProviderSettingsResponse,
   type TestLayaResponse,
@@ -40,6 +41,8 @@ export function ProviderSettingsView({ client }: Props) {
   const [overrides, setOverrides] = useState<Partial<Record<AgentKind, ProviderKind>>>({});
 
   const [layaEnabled, setLayaEnabled] = useState(false);
+  const [layaMode, setLayaMode] = useState<LayaMode>("LOCAL_EMBEDDED");
+  const [layaVariant, setLayaVariant] = useState("multilingual");
   const [layaBaseUrl, setLayaBaseUrl] = useState("");
   const [layaApiKey, setLayaApiKey] = useState("");
   const [layaModel, setLayaModel] = useState("");
@@ -65,6 +68,8 @@ export function ProviderSettingsView({ client }: Props) {
         setVisionModel(res.openaiCompat.visionModel ?? "");
         setOverrides(res.agentOverrides);
         setLayaEnabled(res.layaTriage.enabled);
+        setLayaMode(res.layaTriage.mode);
+        setLayaVariant(res.layaTriage.variant || "multilingual");
         setLayaBaseUrl(res.layaTriage.baseUrl);
         setLayaModel(res.layaTriage.model ?? "");
         setLayaThreshold(String(res.layaTriage.threshold));
@@ -112,12 +117,16 @@ export function ProviderSettingsView({ client }: Props) {
       const parsedThreshold = Number.parseFloat(layaThreshold);
       const layaTriage: {
         enabled: boolean;
+        mode: LayaMode;
+        variant: string;
         baseUrl: string;
         model: string;
         threshold?: number;
         apiKey?: string;
       } = {
         enabled: layaEnabled,
+        mode: layaMode,
+        variant: layaVariant,
         baseUrl: layaBaseUrl.trim(),
         model: layaModel.trim(),
       };
@@ -176,11 +185,15 @@ export function ProviderSettingsView({ client }: Props) {
     try {
       const res = await client.testLayaConnection();
       setLayaTestResult(res);
+      if (res.ok) {
+        const refreshed = await client.getProviderSettings();
+        setSettings(refreshed);
+      }
     } catch (err: unknown) {
       setLayaTestResult({
         ok: false,
         latencyMs: 0,
-        message: err instanceof Error ? err.message : "Không thể kết nối Laya",
+        message: err instanceof Error ? err.message : "Không thể chạy Laya",
       });
     } finally {
       setTestingLaya(false);
@@ -239,7 +252,20 @@ export function ProviderSettingsView({ client }: Props) {
     <form onSubmit={handleSave} className="space-y-6">
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h2 className="text-[13px] font-semibold text-zinc-900">Lớp lọc Laya System 1</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-[13px] font-semibold text-zinc-900">Lớp lọc Laya System 1</h2>
+            {layaMode === "LOCAL_EMBEDDED" && (
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                  settings?.layaTriage.modelReady
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-zinc-200 bg-zinc-50 text-zinc-500"
+                }`}
+              >
+                {settings?.layaTriage.modelReady ? "đã tải trên máy" : "tự tải lần đầu"}
+              </span>
+            )}
+          </div>
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700">
             <input
               type="checkbox"
@@ -253,32 +279,94 @@ export function ProviderSettingsView({ client }: Props) {
 
         <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
           <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
-            <label htmlFor="laya-base-url" className="text-[13px] text-zinc-700">
-              Endpoint URL
-            </label>
-            <input
-              id="laya-base-url"
-              type="url"
-              value={layaBaseUrl}
-              onChange={(e) => setLayaBaseUrl(e.target.value)}
-              placeholder="http://127.0.0.1:8787"
-              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
-            />
+            <span className="text-[13px] text-zinc-700">Chế độ chạy</span>
+            <div className="inline-flex w-fit rounded-md border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs sm:col-span-2">
+              <button
+                type="button"
+                onClick={() => setLayaMode("LOCAL_EMBEDDED")}
+                className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                  layaMode === "LOCAL_EMBEDDED"
+                    ? "bg-white text-zinc-900 shadow-2xs"
+                    : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                Chạy Local (nhúng Rust)
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayaMode("REMOTE_HTTP")}
+                className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                  layaMode === "REMOTE_HTTP"
+                    ? "bg-white text-zinc-900 shadow-2xs"
+                    : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                HTTP API
+              </button>
+            </div>
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
-            <label htmlFor="laya-model" className="text-[13px] text-zinc-700">
-              Model
-            </label>
-            <input
-              id="laya-model"
-              type="text"
-              value={layaModel}
-              onChange={(e) => setLayaModel(e.target.value)}
-              placeholder="Tùy chọn"
-              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
-            />
-          </div>
+          {layaMode === "LOCAL_EMBEDDED" ? (
+            <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+              <label htmlFor="laya-variant" className="text-[13px] text-zinc-700">
+                Checkpoint
+              </label>
+              <select
+                id="laya-variant"
+                value={layaVariant}
+                onChange={(e) => setLayaVariant(e.target.value)}
+                className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 sm:col-span-2"
+              >
+                <option value="multilingual">laya-multilingual (322M · Tiếng Việt)</option>
+                <option value="typed-decisions">laya-typed-decisions (421M · English)</option>
+              </select>
+            </div>
+          ) : (
+            <>
+              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+                <label htmlFor="laya-base-url" className="text-[13px] text-zinc-700">
+                  Endpoint URL
+                </label>
+                <input
+                  id="laya-base-url"
+                  type="url"
+                  value={layaBaseUrl}
+                  onChange={(e) => setLayaBaseUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:8787"
+                  className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+                />
+              </div>
+
+              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+                <label htmlFor="laya-model" className="text-[13px] text-zinc-700">
+                  Model
+                </label>
+                <input
+                  id="laya-model"
+                  type="text"
+                  value={layaModel}
+                  onChange={(e) => setLayaModel(e.target.value)}
+                  placeholder="Tùy chọn"
+                  className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+                />
+              </div>
+
+              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+                <label htmlFor="laya-api-key" className="text-[13px] text-zinc-700">
+                  API Key
+                </label>
+                <input
+                  id="laya-api-key"
+                  type="password"
+                  autoComplete="off"
+                  value={layaApiKey}
+                  onChange={(e) => setLayaApiKey(e.target.value)}
+                  placeholder={settings?.layaTriage.hasApiKey ? "Giữ nguyên khóa cũ" : "Tùy chọn"}
+                  className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
+                />
+              </div>
+            </>
+          )}
 
           <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="laya-threshold" className="text-[13px] text-zinc-700">
@@ -293,21 +381,6 @@ export function ProviderSettingsView({ client }: Props) {
               value={layaThreshold}
               onChange={(e) => setLayaThreshold(e.target.value)}
               className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 tabular-nums focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
-            />
-          </div>
-
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
-            <label htmlFor="laya-api-key" className="text-[13px] text-zinc-700">
-              API Key
-            </label>
-            <input
-              id="laya-api-key"
-              type="password"
-              autoComplete="off"
-              value={layaApiKey}
-              onChange={(e) => setLayaApiKey(e.target.value)}
-              placeholder={settings?.layaTriage.hasApiKey ? "Giữ nguyên khóa cũ" : "Tùy chọn"}
-              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none sm:col-span-2"
             />
           </div>
         </div>
@@ -476,7 +549,7 @@ export function ProviderSettingsView({ client }: Props) {
           className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
         >
           <Plug className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-          <span>{testingLaya ? "Đang kiểm tra..." : "Kiểm tra Laya"}</span>
+          <span>{testingLaya ? "Đang nạp & kiểm tra..." : "Kiểm tra Laya"}</span>
         </button>
         {notice && (
           <span

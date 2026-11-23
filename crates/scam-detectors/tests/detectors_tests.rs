@@ -1,5 +1,5 @@
 use agent_harness::{
-    DefaultThresholds, HarnessConfig, HarnessError, LayaTriageConfig, NoopThreatLookup,
+    DefaultThresholds, HarnessConfig, HarnessError, LayaMode, LayaTriageConfig, NoopThreatLookup,
     OpenAiCompatConfig, ProviderManager, ThreatLookup, TimeBudgets,
 };
 use async_trait::async_trait;
@@ -310,6 +310,7 @@ async fn triage_engine_filters_routine_sites_and_routes_ambiguous_tabs_to_laya()
     let cfg = HarnessConfig {
         laya_triage: LayaTriageConfig {
             enabled: true,
+            mode: LayaMode::RemoteHttp,
             base_url: laya_server.uri(),
             model: Some("laya-v1".to_owned()),
             threshold: 0.45,

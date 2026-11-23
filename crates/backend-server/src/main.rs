@@ -35,6 +35,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = config.socket_addr()?;
     let state = AppState::new(config, db_pool.clone())?;
     state.intel_store.hydrate_from_db().await;
+    let warmup_providers = std::sync::Arc::clone(&state.providers);
+    tokio::spawn(async move {
+        warmup_providers.warmup_local_laya().await;
+    });
     let router = build_router(state);
 
     let listener = TcpListener::bind(addr).await?;

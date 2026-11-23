@@ -18,7 +18,7 @@ pub mod triage;
 
 pub use agent::{AgentContext, ExplainerAgent, ExplainerInput, ExplainerOutput, ScamAgent};
 pub use config::{
-    CliHarnessConfig, HarnessConfig, LayaTriageConfig, OpenAiCompatConfig, ProviderKind,
+    CliHarnessConfig, HarnessConfig, LayaMode, LayaTriageConfig, OpenAiCompatConfig, ProviderKind,
     RetryPolicy, TimeBudgets,
 };
 pub use error::HarnessError;
@@ -36,5 +36,6 @@ pub use provider::{
     ProviderRegistry,
 };
 pub use triage::{
-    LayaSystemOneClient, LayaTriageInput, LayaTriageVerdict, NoopThreatLookup, ThreatLookup,
+    is_local_laya_checkpoint_ready, LayaSystemOneClient, LayaTriageInput, LayaTriageVerdict,
+    LocalLayaRuntime, NoopThreatLookup, ThreatLookup,
 };

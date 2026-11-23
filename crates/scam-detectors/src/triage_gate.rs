@@ -1,8 +1,6 @@
 use crate::brands_vn::is_official_domain;
 use crate::lookalike::detect_lookalike;
-use agent_harness::{
-    HarnessError, LayaSystemOneClient, LayaTriageInput, ProviderManager, ThreatLookup,
-};
+use agent_harness::{HarnessError, LayaTriageInput, ProviderManager, ThreatLookup};
 use shared_contract::{
     validate_public_http_url, ThreatListKind, TriageDecision, TriageRequest, TriageResponse,
     TriageSource,
@@ -182,9 +180,9 @@ impl TriageEngine {
 
         let laya_cfg = self.providers.laya_config();
         if laya_cfg.enabled {
-            let client = LayaSystemOneClient::new(laya_cfg)?;
-            let verdict = client
-                .evaluate(&LayaTriageInput {
+            let verdict = self
+                .providers
+                .evaluate_laya(&LayaTriageInput {
                     url: raw_url,
                     host: &host,
                     window_title: req.window_title.as_deref(),

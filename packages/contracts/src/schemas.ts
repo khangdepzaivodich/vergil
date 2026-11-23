@@ -389,8 +389,14 @@ export const CliHarnessStatusSchema = z.object({
 });
 export type CliHarnessStatus = z.infer<typeof CliHarnessStatusSchema>;
 
+export const LayaModeSchema = z.enum(["LOCAL_EMBEDDED", "REMOTE_HTTP"]);
+export type LayaMode = z.infer<typeof LayaModeSchema>;
+
 export const LayaTriageSettingsViewSchema = z.object({
   enabled: z.boolean(),
+  mode: LayaModeSchema.default("LOCAL_EMBEDDED"),
+  variant: z.string().default("multilingual"),
+  modelReady: z.boolean().default(false),
   baseUrl: z.string(),
   model: z.string().optional(),
   threshold: z.number().min(0.05).max(0.95),
@@ -410,6 +416,9 @@ export const ProviderSettingsResponseSchema = z.object({
   cliHarnesses: z.array(CliHarnessStatusSchema),
   layaTriage: LayaTriageSettingsViewSchema.default({
     enabled: false,
+    mode: "LOCAL_EMBEDDED",
+    variant: "multilingual",
+    modelReady: false,
     baseUrl: "",
     threshold: 0.45,
     hasApiKey: false,
@@ -431,6 +440,8 @@ export type OpenAiCompatSettingsUpdate = z.infer<
 
 export const LayaTriageSettingsUpdateSchema = z.object({
   enabled: z.boolean().optional(),
+  mode: LayaModeSchema.optional(),
+  variant: z.string().max(64).optional(),
   baseUrl: z.string().max(MAX_URL_LEN).optional(),
   apiKey: z.string().max(512).optional(),
   model: z.string().max(200).optional(),

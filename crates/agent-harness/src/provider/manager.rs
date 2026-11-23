@@ -1,9 +1,12 @@
-use crate::config::{HarnessConfig, LayaTriageConfig, ProviderKind};
+use crate::config::{HarnessConfig, LayaMode, LayaTriageConfig, ProviderKind};
 use crate::error::HarnessError;
 use crate::provider::{LlmProvider, LlmRequest, ProviderRegistry};
-use crate::triage::LayaSystemOneClient;
+use crate::triage::{
+    is_local_laya_checkpoint_ready, LayaSystemOneClient, LayaTriageInput, LayaTriageVerdict,
+    LocalLayaRuntime,
+};
 use shared_contract::{
-    mask_api_key_hint, AgentKind, CliHarnessStatus, LayaTriageSettingsView,
+    mask_api_key_hint, AgentKind, CliHarnessStatus, LayaModeDto, LayaTriageSettingsView,
     OpenAiCompatSettingsView, ProviderKindDto, ProviderSettingsResponse, TestLayaResponse,
     TestProviderResponse, UpdateProviderSettingsRequest,
 };
@@ -38,6 +41,7 @@ pub fn from_provider_dto(dto: ProviderKindDto) -> ProviderKind {
 /// restarting the backend server. Raw API keys are never exposed via `snapshot()`.
 pub struct ProviderManager {
     inner: RwLock<ManagerState>,
+    local_laya: Arc<LocalLayaRuntime>,
 }
 
 struct ManagerState {
@@ -50,6 +54,7 @@ impl ProviderManager {
         let registry = Arc::new(ProviderRegistry::from_config(&config)?);
         Ok(Self {
             inner: RwLock::new(ManagerState { config, registry }),
+            local_laya: Arc::new(LocalLayaRuntime::new()),
         })
     }
 
@@ -87,15 +92,52 @@ impl ProviderManager {
         }
     }
 
+    pub async fn warmup_local_laya(&self) {
+        let cfg = self.laya_config();
+        if !cfg.enabled || cfg.mode != LayaMode::LocalEmbedded {
+            return;
+        }
+        match self.local_laya.warmup(&cfg).await {
+            Ok(label) => {
+                tracing::info!(
+                    event = "laya_local_warmup_complete",
+                    model = %label,
+                    "embedded Laya System 1 model warmed up and ready"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    event = "laya_local_warmup_failed",
+                    error = %err,
+                    "embedded Laya System 1 warmup failed"
+                );
+            }
+        }
+    }
+
+    pub async fn evaluate_laya(
+        &self,
+        input: &LayaTriageInput<'_>,
+    ) -> Result<LayaTriageVerdict, HarnessError> {
+        let cfg = self.laya_config();
+        match cfg.mode {
+            LayaMode::LocalEmbedded => self.local_laya.evaluate(&cfg, input).await,
+            LayaMode::RemoteHttp => LayaSystemOneClient::new(cfg)?.evaluate(input).await,
+        }
+    }
+
     pub async fn test_laya_connection(&self) -> TestLayaResponse {
         let cfg = self.laya_config();
-        match LayaSystemOneClient::new(cfg) {
-            Ok(client) => client.test_connection().await,
-            Err(err) => TestLayaResponse {
-                ok: false,
-                model: None,
-                latency_ms: 0,
-                message: err.to_string(),
+        match cfg.mode {
+            LayaMode::LocalEmbedded => self.local_laya.test_connection(&cfg).await,
+            LayaMode::RemoteHttp => match LayaSystemOneClient::new(cfg) {
+                Ok(client) => client.test_connection().await,
+                Err(err) => TestLayaResponse {
+                    ok: false,
+                    model: None,
+                    latency_ms: 0,
+                    message: err.to_string(),
+                },
             },
         }
     }
@@ -152,6 +194,18 @@ impl ProviderManager {
         if let Some(laya) = &patch.laya_triage {
             if let Some(enabled) = laya.enabled {
                 next.laya_triage.enabled = enabled;
+            }
+            if let Some(mode) = laya.mode {
+                next.laya_triage.mode = match mode {
+                    LayaModeDto::LocalEmbedded => LayaMode::LocalEmbedded,
+                    LayaModeDto::RemoteHttp => LayaMode::RemoteHttp,
+                };
+            }
+            if let Some(variant) = &laya.variant {
+                let trimmed = variant.trim();
+                if !trimmed.is_empty() {
+                    next.laya_triage.variant = trimmed.to_owned();
+                }
             }
             if let Some(base_url) = &laya.base_url {
                 next.laya_triage.base_url = base_url.trim().to_owned();
@@ -278,6 +332,12 @@ fn build_settings_view(cfg: &HarnessConfig) -> ProviderSettingsResponse {
         cli_harnesses,
         laya_triage: LayaTriageSettingsView {
             enabled: cfg.laya_triage.enabled,
+            mode: match cfg.laya_triage.mode {
+                LayaMode::LocalEmbedded => LayaModeDto::LocalEmbedded,
+                LayaMode::RemoteHttp => LayaModeDto::RemoteHttp,
+            },
+            variant: cfg.laya_triage.variant.clone(),
+            model_ready: is_local_laya_checkpoint_ready(&cfg.laya_triage),
             base_url: cfg.laya_triage.base_url.clone(),
             model: cfg.laya_triage.model.clone(),
             threshold: cfg.laya_triage.threshold,

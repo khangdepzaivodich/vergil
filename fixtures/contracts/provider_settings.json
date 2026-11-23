@@ -29,6 +29,9 @@
   ],
   "layaTriage": {
     "enabled": false,
+    "mode": "LOCAL_EMBEDDED",
+    "variant": "multilingual",
+    "modelReady": false,
     "baseUrl": "",
     "threshold": 0.45,
     "hasApiKey": false
