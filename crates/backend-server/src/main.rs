@@ -1,0 +1,105 @@
+#![forbid(unsafe_code)]
+
+use backend_server::{build_router, AppState, LogFormat, ServerConfig};
+use sqlx::postgres::PgPoolOptions;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = dotenvy::dotenv();
+    let config = ServerConfig::from_env()?;
+    init_tracing(config.log_format);
+
+    let db_pool = if let Some(database_url) = &config.database_url {
+        tracing::info!(event = "db_pool_connecting", "connecting to PostgreSQL");
+        let pool = PgPoolOptions::new()
+            .max_connections(config.db_max_connections)
+            .acquire_timeout(Duration::from_secs(config.db_connect_timeout_secs))
+            .connect(database_url)
+            .await?;
+        tracing::info!(event = "db_pool_connected", "PostgreSQL connection ready");
+        Some(pool)
+    } else {
+        tracing::warn!(
+            event = "db_not_configured",
+            "DATABASE_URL is not set; /api/v1/health/ready will report 503"
+        );
+        None
+    };
+
+    let addr = config.socket_addr()?;
+    let state = AppState::new(config, db_pool.clone());
+    let router = build_router(state);
+
+    let listener = TcpListener::bind(addr).await?;
+    tracing::info!(
+        event = "server_started",
+        address = %addr,
+        "vergil backend server listening"
+    );
+
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+
+    if let Some(pool) = db_pool {
+        pool.close().await;
+        tracing::info!(event = "db_pool_closed", "PostgreSQL pool closed cleanly");
+    }
+    tracing::info!(event = "server_stopped", "vergil backend server shut down");
+    Ok(())
+}
+
+fn init_tracing(format: LogFormat) {
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("backend_server=info,tower_http=info,sqlx=warn"));
+
+    match format {
+        LogFormat::Json => {
+            tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .json()
+                .with_current_span(true)
+                .init();
+        }
+        LogFormat::Pretty => {
+            tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .compact()
+                .init();
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            let _ = sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+    tracing::info!(
+        event = "shutdown_signal_received",
+        "initiating graceful shutdown"
+    );
+}
