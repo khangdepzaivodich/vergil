@@ -2,49 +2,53 @@
 
 ## Tầm nhìn hệ thống
 
-Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyến thời gian thực cho người dùng Việt Nam, kết hợp ứng dụng desktop chạy ngầm viết bằng **Tauri v2 (Rust)**, giao diện dùng chung cho **Desktop & Web Demo**, và **Multi-Agent AI Backend viết bằng Rust**.
+Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyến thời gian thực cho người dùng Việt Nam, kết hợp ứng dụng desktop chạy ngầm viết bằng **Tauri v2 (Rust)**, giao diện light-theme tối giản dùng chung cho **Desktop & Web Demo**, lớp lọc **Laya System 1 nhúng cục bộ (`laya-rs2` / `candle`)**, và **Multi-Agent AI Backend viết bằng Rust**.
 
 - **Nhóm phát triển:**
-  - **Khang:** Backend Rust, Multi-Agent Core, Harness, API & Shared Contract.
-  - **Kỳ:** Tauri v2 Desktop Native (Rust UIA, System Tray, Overlay Window, Clipboard/Snip, File Watcher, Local SQLite).
-  - **Chương:** Frontend UI (Desktop Alert/Overlay, Dashboard lịch sử, Feedback, Settings) và Web Demo trực tuyến cho Ban giám khảo.
-- **Mục tiêu V1 (MVP):** Hoàn thiện đầy đủ các User Story mức `Must` (hạn 25/11–28/11). Các story `Should` và `Could` được tách rõ vào phần Deferred hoặc phase tiếp theo.
+  - **Khang:** Backend Rust, Multi-Agent Core, Embedded Laya System 1, Harness, API & Shared Contract.
+  - **Kỳ:** Tauri v2 Desktop Native (Windows UIA, System Tray, Overlay Window, Clipboard/`Alt+Q` Snip, File Watcher, Local SQLite).
+  - **Chương:** Frontend UI (Desktop Monitor/Overlay/Toast, Dashboard lịch sử, Feedback, Settings) và Web Demo trực tuyến cho Ban giám khảo.
+- **Quy trình bắt buộc:** Spec-Driven Development nghiêm ngặt 4 cổng (`SPECIFY → [STOP] → PLAN → [STOP] → TASKS → [STOP] → IMPLEMENT`), mọi thay đổi sau V1 đều tạo Delta Spec (`spec/SPEC-<change>.md`) trước khi lập plan và viết code.
 
 ## Quyết định kiến trúc đã chốt
 
-1. **Cấu trúc repository:** Monorepo chung cho cả 3 thành viên (`vergil`), tách riêng workspace Rust backend và Tauri desktop để làm song song không xung đột, ưu tiên hoàn thiện spec và code phần Backend/AI của Khang trước.
-2. **Backend stack:** Rust (`axum`, `tokio`, `sqlx`), cơ sở dữ liệu **PostgreSQL** (tương thích Supabase).
-3. **Frontend stack:** React + TypeScript + Vite (`pnpm`) + Tailwind CSS, dùng chung một codebase UI cho cả Tauri v2 Desktop và Web Demo.
-4. **LLM & Agent Backend (`agent-harness`):** Thiết kế theo trait đa backend:
-   - Mặc định hỗ trợ chuẩn **OpenAI-compatible HTTP API** (cấu hình `BASE_URL`, `API_KEY`, `MODEL` qua biến môi trường để Khang điền sau, tối ưu độ trễ `< 4s` cho luồng song song).
-   - Hỗ trợ mở rộng **CLI / External Agent Harness Adapter** để có thể gọi qua các harness như `antigravity`, `claude`, `codex` (chủ yếu dùng cho chế độ dev/benchmark hoặc tác vụ không ràng buộc cứng SLA `< 4s`).
-5. **Hệ điều hành đích (Desktop):** Windows 10/11 (hỗ trợ Windows UI Automation, Zalo PC, trình duyệt Chrome/Edge/Firefox/Cốc Cốc).
+1. **Cấu trúc repository:** Monorepo chung cho cả 3 thành viên (`vergil`), tách riêng workspace Rust backend và Tauri desktop để build/CI độc lập không xung đột.
+2. **Backend stack:** Rust (`axum 0.8`, `tokio`, `sqlx 0.8`), PostgreSQL 16 (WSL Docker Compose & Supabase).
+3. **System 1 Pre-Filter:** Nhúng trực tiếp `laya-rs2` (`candle`) chạy `convaiinnovations/laya-multilingual` (322M) 100% local trong `backend-server` để lọc trang thường trước khi kích hoạt 4 AI Agents nặng; có tùy chọn `REMOTE_HTTP` (`/v1/systemone`).
+4. **LLM & Agent Backend (`agent-harness`):** Đa backend qua trait `LlmProvider` (`OpenAiCompatibleProvider` BYOK hot-swap + `CliHarnessProvider` allowlisted `claude`/`codex`/`antigravity`), không dùng fallback giả hay regex giả AI.
+5. **Frontend stack:** React 19 + TypeScript 5.8 + Vite 6 + Tailwind CSS 4 + `lucide-react`, Light Theme chuẩn native desktop.
+6. **Hệ điều hành đích (Desktop):** Windows 10/11 (Windows UIA, Brave/Chrome/Edge/Cốc Cốc/Firefox, Zalo PC/WhatsApp).
 
 ## Bản đồ Module (Approved)
 
 | Module id | Responsibility | Owner | User Stories (MVP / Deferred) | Depends on |
 |---|---|---|---|---|
-| `shared-contract` | Khung monorepo, Rust types & TypeScript/Zod schemas chung (`ScanRequest`, `ScanResponse`, `RiskLevel`, `Evidence`, `VerifyQuestion`, `Feedback`, `ThreatEntry`), chuẩn REST API và Tauri IPC contract | Khang (nhóm) | Nền tảng cho `US-02`, `US-03`, `US-05`, `US-21` | — |
-| `agent-harness` | Trait `LlmProvider` (OpenAI-compatible + CLI harness adapters cho `antigravity`/`claude`/`codex`), `Agent` trait, bộ điều phối chạy song song `< 4s`, ép JSON schema, retry, rate-limit, guardrail, kết hợp rule-based + AI | Khang | MVP: `US-20`, `US-21` / Sau MVP: `US-23` | `shared-contract` |
-| `scam-detectors` | 4 agents chuyên biệt (Domain/Lookalike/Cloaking, Content/Chat/PDF, Form/Visual/OTP/Bill giả, Explainer tiếng Việt + câu hỏi kiểm chứng) và Rust HTTP server (`axum`) | Khang | MVP: `US-10`, `US-11`, `US-12`, `US-16`, `US-17`, `US-18`, `US-19` / Sau MVP: `US-09` | `shared-contract`, `agent-harness` |
-| `feedback-intel` | Lưu lịch sử quét và phản hồi đúng/sai trên PostgreSQL, điều chỉnh ngưỡng cảnh báo, cung cấp API đồng bộ danh sách blacklist/whitelist cộng đồng | Khang | Sau MVP: `US-22`, API sync cho `US-24` | `shared-contract`, `agent-harness` |
-| `desktop-watcher` | Nhân Rust trong Tauri v2: System Tray bật/tắt nhanh, bắt URL trình duyệt (UIA), Clipboard + phím tắt `Alt+Q` chụp vùng chat, canh thư mục `Zalo Received Files`/`Downloads` + quét link trong PDF, Always-on-top Overlay, bộ lọc local `< 10ms`, SQLite cache, Remote-Access Guard | Kỳ | MVP: `US-01`, `US-04`, `US-06`, `US-13`, `US-28`, `US-29` / Sau MVP: `US-24`, `US-25`, `US-26`, `US-30` | `shared-contract` |
-| `ui-web-demo` | Giao diện dùng chung cho Tauri Desktop và Web Demo trực tuyến: cửa sổ cảnh báo & Overlay, Risk Badge, giải thích + 1–2 câu hỏi kiểm chứng, nút hành động, Dashboard lịch sử, Feedback, Settings | Chương | MVP: `US-02`, `US-03`, `US-05`, `US-07`, `US-15` / Sau MVP: `US-08`, `US-14`, `US-27` | `shared-contract` |
+| `shared-contract` | Khung monorepo, Rust types & TypeScript/Zod schemas chung (`ScanRequest`, `ScanReport`, `TriageRequest`/`Response`, `ProviderSettings`, `BrowserActivityEvent`, `Feedback`, `ThreatEntry`), REST & Tauri IPC contract | Khang | Nền tảng cho `US-02`, `US-03`, `US-05`, `US-21` | — |
+| `agent-harness` | Trait `LlmProvider` (OpenAI-compatible BYOK + CLI harnesses `claude`/`codex`/`antigravity`), `LocalLayaRuntime` nhúng `laya-rs2`/`candle`, `ThreatLookup`, bộ điều phối song song `< 4s`, strict JSON, retry, rate-limit, circuit breaker, guardrail, rule + AI fusion | Khang | MVP: `US-20`, `US-21` / Sau MVP: `US-23` | `shared-contract` |
+| `scam-detectors` | 2-stage `TriageEngine` + 4 agents chuyên biệt (Domain/Lookalike/RDAP/TLS/Cloaking, Content & Chat Web/Zalo/WhatsApp/PDF, Form/Visual/OTP/Bill giả, Explainer tiếng Việt + 1–2 câu hỏi kiểm chứng) và Rust HTTP server (`axum`) | Khang | MVP: `US-10`, `US-11`, `US-12`, `US-16`, `US-17`, `US-18`, `US-19` / Sau MVP: `US-09` | `shared-contract`, `agent-harness` |
+| `feedback-intel` | Lưu lịch sử quét, phản hồi đúng/sai atomic `Idempotency-Key`, lưu bền vững `channel_thresholds` (`±10`), chống poisoning quorum cộng đồng (`ThreatLookup` + `GET /api/v1/threats`) trên PostgreSQL 16 | Khang | `US-07`, `US-08`, `US-22`, API sync cho `US-24` | `shared-contract`, `agent-harness` |
+| `desktop-watcher` | Nhân Rust trong Tauri v2: Active Browser Watcher (Windows UIA + Z-order + `sysinfo` Remote-Access), System Tray bật/tắt nhanh, Always-on-top Overlay, Clipboard + `Alt+Q` chụp vùng chat, canh thư mục `Downloads`/`Zalo Received Files` + PDF parser, SQLite cache | Kỳ | MVP: `US-01`, `US-04`, `US-06`, `US-13`, `US-28`, `US-29` / Sau MVP: `US-24`, `US-25`, `US-26`, `US-30` | `shared-contract` |
+| `ui-web-demo` | Giao diện light-theme dùng chung cho Tauri Desktop (`MonitorView`, `HistoryView`, `ProviderSettingsView`, Overlay/Toast) và Web Demo trực tuyến | Chương | MVP: `US-02`, `US-03`, `US-05`, `US-07`, `US-15` / Sau MVP: `US-08`, `US-14`, `US-27` | `shared-contract` |
 
 ## Thứ tự xây dựng (Build Order)
 
 ```text
 shared-contract
-  ├── agent-harness ──→ scam-detectors ──→ feedback-intel   [Luồng ưu tiên của Khang]
-  ├── desktop-watcher                                       [Kỳ phát triển song song]
-  └── ui-web-demo                                           [Chương phát triển song song]
+  ├── agent-harness ──→ scam-detectors ──→ feedback-intel   [Hoàn tất — Khang]
+  ├── desktop-watcher                                       [Đang triển khai — Kỳ]
+  └── ui-web-demo                                           [Đang triển khai — Chương]
 ```
 
-## Chỉ mục Spec theo Module
+## Chỉ mục Module Specs
 
 - [SPEC-shared-contract.md](./SPEC-shared-contract.md) — Status: `implemented`
 - [SPEC-agent-harness.md](./SPEC-agent-harness.md) — Status: `implemented`
 - [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `implemented`
 - [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `implemented`
-- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `draft` (Kỳ — chờ duyệt)
-- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `draft` (Chương — chờ duyệt)
+- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `in-progress` *(Active Browser UIA + Remote-Access Guard xong; còn System Tray, Overlay Window, `Alt+Q` Snip, File/PDF Guard, SQLite cache)*
+- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `in-progress` *(Light desktop shell `MonitorView`/`HistoryView`/`ProviderSettingsView` xong; còn `/overlay`, `/toast`, `MonthlyStats`, Web Demo sandbox)*
+
+## Chỉ mục Delta Specs
+
+- [SPEC-laya-local-triage.md](./SPEC-laya-local-triage.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-scam-detectors.md`)*
+- [SPEC-active-browser-monitor.md](./SPEC-active-browser-monitor.md) — Status: `implemented` *(folded into `SPEC-scam-detectors.md`, `SPEC-feedback-intel.md`, `SPEC-desktop-watcher.md`)*
