@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Placeholder crate for module `feedback-intel` (SPEC-feedback-intel.md).
-//! Will implement PostgreSQL persistence, atomic idempotency for feedback, threshold tuning,
-//! and community threat list sync.
+//! PostgreSQL persistence + in-memory dev fallback for scan history (`US-07`),
+//! atomic idempotent feedback ingestion (`US-08`, `US-22`), bounded adaptive threshold
+//! tuning (`ThresholdProvider`), and anti-poisoning community threat sync (`US-24`).
 
-pub const MODULE_ID: &str = "feedback-intel";
+pub mod error;
+pub mod store;
+pub mod threshold_tuner;
+
+pub use error::IntelError;
+pub use store::{IntelStore, SubmissionOutcome};
+pub use threshold_tuner::{compute_adjusted_thresholds, AdaptiveThresholdProvider};
