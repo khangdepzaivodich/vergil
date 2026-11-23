@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, Plug, RefreshCw, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { SelectDropdown } from "../components/SelectDropdown.js";
 import {
   VergilApiError,
   type AgentKind,
@@ -277,8 +278,8 @@ export function ProviderSettingsView({ client }: Props) {
           </label>
         </div>
 
-        <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+        <div className="space-y-2">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <span className="text-[13px] text-zinc-700">Chế độ chạy</span>
             <div className="inline-flex w-fit rounded-md border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs sm:col-span-2">
               <button
@@ -307,23 +308,25 @@ export function ProviderSettingsView({ client }: Props) {
           </div>
 
           {layaMode === "LOCAL_EMBEDDED" ? (
-            <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+            <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
               <label htmlFor="laya-variant" className="text-[13px] text-zinc-700">
                 Checkpoint
               </label>
-              <select
-                id="laya-variant"
-                value={layaVariant}
-                onChange={(e) => setLayaVariant(e.target.value)}
-                className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] text-zinc-900 sm:col-span-2"
-              >
-                <option value="multilingual">laya-multilingual (322M · Tiếng Việt)</option>
-                <option value="typed-decisions">laya-typed-decisions (421M · English)</option>
-              </select>
+              <div className="sm:col-span-2">
+                <SelectDropdown
+                  value={layaVariant}
+                  ariaLabel="Chọn Checkpoint"
+                  options={[
+                    { value: "multilingual", label: "laya-multilingual (322M · Tiếng Việt)" },
+                    { value: "typed-decisions", label: "laya-typed-decisions (421M · English)" },
+                  ]}
+                  onChange={setLayaVariant}
+                />
+              </div>
             </div>
           ) : (
             <>
-              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+              <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
                 <label htmlFor="laya-base-url" className="text-[13px] text-zinc-700">
                   Endpoint URL
                 </label>
@@ -337,7 +340,7 @@ export function ProviderSettingsView({ client }: Props) {
                 />
               </div>
 
-              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+              <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
                 <label htmlFor="laya-model" className="text-[13px] text-zinc-700">
                   Model
                 </label>
@@ -351,7 +354,7 @@ export function ProviderSettingsView({ client }: Props) {
                 />
               </div>
 
-              <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+              <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
                 <label htmlFor="laya-api-key" className="text-[13px] text-zinc-700">
                   API Key
                 </label>
@@ -368,7 +371,7 @@ export function ProviderSettingsView({ client }: Props) {
             </>
           )}
 
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="laya-threshold" className="text-[13px] text-zinc-700">
               Ngưỡng kích hoạt (0.05–0.95)
             </label>
@@ -388,15 +391,15 @@ export function ProviderSettingsView({ client }: Props) {
 
       <section className="space-y-2.5">
         <h2 className="text-[13px] font-semibold text-zinc-900">Provider phân tích</h2>
-        <div className="divide-y divide-zinc-200 overflow-hidden rounded-lg border border-zinc-200 bg-white">
+        <div className="space-y-2">
           {PROVIDERS.map((item) => {
             const cliInfo = settings?.cliHarnesses.find((c) => c.provider === item.value);
             const checked = defaultProvider === item.value;
             return (
               <label
                 key={item.value}
-                className={`flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition-colors ${
-                  checked ? "bg-zinc-50" : "hover:bg-zinc-50/60"
+                className={`flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-zinc-200 px-4 py-3 ${
+                  checked ? "bg-zinc-50" : "bg-white"
                 }`}
               >
                 <div className="flex items-center gap-3">
@@ -437,8 +440,8 @@ export function ProviderSettingsView({ client }: Props) {
           )}
         </div>
 
-        <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+        <div className="space-y-2">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="compat-base-url" className="text-[13px] text-zinc-700">
               Base URL
             </label>
@@ -452,7 +455,7 @@ export function ProviderSettingsView({ client }: Props) {
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="compat-api-key" className="text-[13px] text-zinc-700">
               API Key
             </label>
@@ -467,7 +470,7 @@ export function ProviderSettingsView({ client }: Props) {
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="compat-model" className="text-[13px] text-zinc-700">
               Model
             </label>
@@ -481,7 +484,7 @@ export function ProviderSettingsView({ client }: Props) {
             />
           </div>
 
-          <div className="grid items-center gap-2 px-4 py-2.5 sm:grid-cols-3">
+          <div className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 sm:grid-cols-3">
             <label htmlFor="compat-vision" className="text-[13px] text-zinc-700">
               Vision Model
             </label>
@@ -501,9 +504,9 @@ export function ProviderSettingsView({ client }: Props) {
         <summary className="cursor-pointer text-[13px] font-medium text-zinc-800">
           Ghi đè theo Agent
         </summary>
-        <div className="mt-3 divide-y divide-zinc-100">
+        <div className="mt-3 space-y-2">
           {AGENT_ROWS.map(({ kind, label }) => (
-            <div key={kind} className="grid items-center gap-2 py-2 sm:grid-cols-3">
+            <div key={kind} className="grid items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 sm:grid-cols-3">
               <label htmlFor={`override-${kind}`} className="text-xs text-zinc-600">
                 {label}
               </label>
@@ -529,7 +532,7 @@ export function ProviderSettingsView({ client }: Props) {
         <button
           type="submit"
           disabled={saving}
-          className="rounded-md bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+          className="btn-accent rounded-md px-4 py-2 text-xs font-medium disabled:opacity-50"
         >
           {saving ? "Đang lưu..." : "Lưu"}
         </button>

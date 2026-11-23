@@ -3,28 +3,31 @@ import type { RiskLevel } from "@vergil/contracts";
 
 const RISK_META: Record<
   RiskLevel,
-  { label: string; className: string; Icon: typeof CheckCircle2 }
+  { className: string; Icon: typeof CheckCircle2 }
 > = {
   LOW: {
-    label: "Thấp",
     className: "border-emerald-200 bg-emerald-50 text-emerald-800",
     Icon: CheckCircle2,
   },
   MEDIUM: {
-    label: "Trung bình",
     className: "border-amber-200 bg-amber-50 text-amber-800",
     Icon: AlertTriangle,
   },
   HIGH: {
-    label: "Cao",
     className: "border-orange-200 bg-orange-50 text-orange-800",
     Icon: ShieldAlert,
   },
   CRITICAL: {
-    label: "Nguy hiểm",
     className: "border-rose-200 bg-rose-50 text-rose-800",
     Icon: OctagonAlert,
   },
+};
+
+const RISK_LABEL: Record<RiskLevel, string> = {
+  LOW: "Thấp",
+  MEDIUM: "Trung bình",
+  HIGH: "Cao",
+  CRITICAL: "Nguy hiểm",
 };
 
 interface Props {
@@ -33,7 +36,8 @@ interface Props {
 }
 
 export function RiskBadge({ level, score }: Props) {
-  const { label, className, Icon } = RISK_META[level];
+  const { className, Icon } = RISK_META[level];
+  const label = RISK_LABEL[level];
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums ${className}`}
