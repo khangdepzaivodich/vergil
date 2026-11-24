@@ -527,6 +527,7 @@ async fn call_backend_triage(
     let resp = state
         .http()
         .post(&url)
+        .timeout(Duration::from_secs(8))
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
         .json(req)
@@ -552,6 +553,7 @@ async fn call_backend_scan(
     let resp = state
         .http()
         .post(&url)
+        .timeout(Duration::from_secs(48))
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
         .json(req)
@@ -569,41 +571,60 @@ async fn call_backend_scan(
         .map_err(|e| format!("Failed to decode ScanReport: {e}"))
 }
 
-#[must_use]
-pub fn match_active_remote_tool(proc_name: &str) -> Option<&'static str> {
-    let lower = proc_name.trim().to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    if stem.is_empty()
-        || stem.ends_with("_service")
-        || stem.ends_with("service")
-        || stem.ends_with("_svc")
-        || stem.contains("updater")
-        || stem.contains("crash")
-        || stem.contains("installer")
-    {
-        return None;
-    }
-
-    for &(needle, label) in REMOTE_ACCESS_TOOLS {
-        if stem.contains(needle) {
-            return Some(label);
-        }
-    }
-    None
-}
-
 fn detect_active_remote_tools(sys: &mut System) -> Vec<String> {
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    // Prefer open desktop windows so idle Windows background daemons
+    // (TeamViewer_Service, UltraViewer_Service, AnyDesk Session 0 service)
+    // do not produce false positives when the user is not actively sharing their screen.
     let mut found = Vec::new();
+    if let Ok(windows) = x_win::get_open_windows() {
+        for win in windows {
+            if win.id == 0 || win.title.trim().is_empty() {
+                continue;
+            }
+            if let Some(label) = match_active_remote_tool(&win.info.exec_name, &win.info.name) {
+                if !found.iter().any(|existing| existing == label) {
+                    found.push(label.to_owned());
+                }
+            }
+        }
+        return found;
+    }
+
+    // Fallback if window enumeration is unavailable: inspect processes while excluding services.
+    sys.refresh_processes(ProcessesToUpdate::All, true);
     for proc in sys.processes().values() {
         let name = proc.name().to_string_lossy();
-        if let Some(label) = match_active_remote_tool(&name) {
+        if let Some(label) = match_active_remote_tool(&name, "") {
             if !found.iter().any(|existing| existing == label) {
                 found.push(label.to_owned());
             }
         }
     }
     found
+}
+
+#[must_use]
+pub fn match_active_remote_tool(exec_name: &str, app_name: &str) -> Option<&'static str> {
+    let exec = exec_name
+        .trim()
+        .trim_end_matches(".exe")
+        .to_ascii_lowercase();
+    let app = app_name.trim().to_ascii_lowercase();
+    if exec.contains("service")
+        || exec.ends_with("svc")
+        || exec.contains("daemon")
+        || exec.contains("updater")
+        || exec.contains("crash")
+        || exec.contains("installer")
+    {
+        return None;
+    }
+    for &(needle, label) in REMOTE_ACCESS_TOOLS {
+        if exec.contains(needle) || app.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
 }
 
 #[must_use]
@@ -699,22 +720,34 @@ mod tests {
     }
 
     #[test]
-    fn remote_tool_matcher_ignores_background_services_and_catches_active_guis() {
-        assert_eq!(match_active_remote_tool("UltraViewer_Service.exe"), None);
-        assert_eq!(match_active_remote_tool("TeamViewer_Service.exe"), None);
-        assert_eq!(match_active_remote_tool("AnyDeskService.exe"), None);
-        assert_eq!(match_active_remote_tool("RustDesk_svc.exe"), None);
-        assert_eq!(match_active_remote_tool("AnyDeskUpdater.exe"), None);
-
+    fn ignores_idle_remote_access_background_services() {
+        assert_eq!(match_active_remote_tool("TeamViewer_Service.exe", ""), None);
         assert_eq!(
-            match_active_remote_tool("UltraViewer_Desktop.exe"),
+            match_active_remote_tool("UltraViewer_Service.exe", ""),
+            None
+        );
+        assert_eq!(match_active_remote_tool("AnyDeskService.exe", ""), None);
+        assert_eq!(match_active_remote_tool("RustDesk_svc.exe", ""), None);
+        assert_eq!(match_active_remote_tool("AnyDeskUpdater.exe", ""), None);
+        assert_eq!(
+            match_active_remote_tool("UltraViewer_Installer.exe", ""),
+            None
+        );
+        assert_eq!(
+            match_active_remote_tool("UltraViewer_Desktop.exe", "UltraViewer"),
             Some("UltraViewer")
         );
-        assert_eq!(match_active_remote_tool("AnyDesk.exe"), Some("AnyDesk"));
         assert_eq!(
-            match_active_remote_tool("TeamViewer.exe"),
+            match_active_remote_tool("TeamViewer.exe", "TeamViewer"),
             Some("TeamViewer")
         );
-        assert_eq!(match_active_remote_tool("rustdesk.exe"), Some("RustDesk"));
+        assert_eq!(
+            match_active_remote_tool("AnyDesk.exe", "AnyDesk"),
+            Some("AnyDesk")
+        );
+        assert_eq!(
+            match_active_remote_tool("rustdesk.exe", ""),
+            Some("RustDesk")
+        );
     }
 }

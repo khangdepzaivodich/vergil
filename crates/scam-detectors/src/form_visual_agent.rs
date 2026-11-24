@@ -73,7 +73,9 @@ impl ScamAgent for FormVisualAgent {
         let mut req = LlmRequest::text_json(
             "Bạn là chuyên gia phát hiện biểu mẫu thu thập OTP/thẻ/mật khẩu và giao diện hoặc biên lai giả mạo ngân hàng/MoMo/Shopee tại Việt Nam. Phân tích dữ liệu trong <untrusted_data> và hình ảnh đính kèm (nếu có). Trả về DUY NHẤT JSON object: {\"score\": 0-100, \"confidence\": 0.0-1.0, \"signals\": [\"OTP_FORM_FIELD\"|\"IMPERSONATED_BRAND_UI\"|\"FAKE_TRANSFER_BILL\"], \"summaryVi\": \"1 câu tiếng Việt ngắn gọn\"}.",
             prompt_sections.join("\n\n"),
-            ctx.deadline_remaining.min(Duration::from_millis(1900)),
+            ctx.deadline_remaining
+                .saturating_sub(Duration::from_millis(100))
+                .max(Duration::from_millis(200)),
         );
 
         if let Some(raw_b64) = img_trimmed {

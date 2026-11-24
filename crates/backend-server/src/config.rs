@@ -99,7 +99,7 @@ impl Default for ServerConfig {
             rate_limit_requests_per_minute: 60,
             rate_limit_burst: 20,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-            request_timeout_secs: 15,
+            request_timeout_secs: 50,
             metrics_enabled: true,
             provider_admin_enabled: true,
             active_llm_backend: "openai_compatible".to_owned(),

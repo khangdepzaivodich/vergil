@@ -62,7 +62,10 @@ impl ExplainerAgent for LlmExplainerAgent {
         let req = LlmRequest::text_json(
             "Bạn là trợ lý giải thích cảnh báo an toàn tiếng Việt dễ hiểu cho người phổ thông (kể cả người lớn tuổi). Dựa trên bằng chứng trong <untrusted_data>, trả về DUY NHẤT JSON object: {\"headlineVi\": \"<=120 ký tự\", \"explanationVi\": \"<=400 ký tự\", \"reasonsVi\": [\"1-4 lý do ngắn\"], \"verifyQuestions\": [{\"questionVi\": \"...\", \"safeAnswerHintVi\": \"...\"}], \"shareableSummaryVi\": \"tóm tắt ngắn để copy hỏi người thân\"}. Sinh 1-2 verifyQuestions khi mức rủi ro từ MEDIUM trở lên.",
             wrap_untrusted("agent_evidence", &prompt_body),
-            input.deadline_remaining.min(Duration::from_millis(1100)),
+            input
+                .deadline_remaining
+                .saturating_sub(Duration::from_millis(100))
+                .max(Duration::from_millis(200)),
         );
 
         let resp = provider.complete_json(&req).await?;

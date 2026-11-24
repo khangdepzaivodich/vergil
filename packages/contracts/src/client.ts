@@ -4,6 +4,10 @@ import {
   ActiveBrowserSnapshotSchema,
   ApiErrorSchema,
   BrowserActivityEventSchema,
+  CliLoginRequestSchema,
+  CliLoginResponseSchema,
+  ConnectCliProviderRequestSchema,
+  ConnectCliProviderResponseSchema,
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
@@ -23,6 +27,10 @@ import {
   type ActiveBrowserSnapshot,
   type AlertUserAction,
   type BrowserActivityEvent,
+  type CliLoginRequest,
+  type CliLoginResponse,
+  type ConnectCliProviderRequest,
+  type ConnectCliProviderResponse,
   type EntryPoint,
   type FeedbackRequestInput,
   type FeedbackResponse,
@@ -58,11 +66,22 @@ export interface VergilClient {
     signal?: AbortSignal,
   ): Promise<FeedbackResponse>;
   listThreats(query?: ThreatSyncQuery, signal?: AbortSignal): Promise<ThreatListPage>;
-  getProviderSettings(signal?: AbortSignal): Promise<ProviderSettingsResponse>;
+  getProviderSettings(
+    signal?: AbortSignal,
+    options?: { refresh?: boolean },
+  ): Promise<ProviderSettingsResponse>;
   updateProviderSettings(
     input: UpdateProviderSettingsRequest,
     signal?: AbortSignal,
   ): Promise<ProviderSettingsResponse>;
+  connectCliProvider(
+    input: ConnectCliProviderRequest,
+    signal?: AbortSignal,
+  ): Promise<ConnectCliProviderResponse>;
+  startCliLogin(
+    input: CliLoginRequest,
+    signal?: AbortSignal,
+  ): Promise<CliLoginResponse>;
   testProviderConnection(
     input?: TestProviderRequest,
     signal?: AbortSignal,
@@ -134,6 +153,7 @@ export class HttpVergilClient implements VergilClient {
       body: validated,
       schema: ScanReportSchema,
       idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 48_000),
       signal,
     });
   }
@@ -192,12 +212,15 @@ export class HttpVergilClient implements VergilClient {
 
   public async getProviderSettings(
     signal?: AbortSignal,
+    options?: { refresh?: boolean },
   ): Promise<ProviderSettingsResponse> {
+    const path = options?.refresh ? "/api/v1/providers?refresh=true" : "/api/v1/providers";
     return this.request({
       method: "GET",
-      path: "/api/v1/providers",
+      path,
       schema: ProviderSettingsResponseSchema,
       idempotent: true,
+      timeoutMs: options?.refresh ? Math.max(this.timeoutMs, 15_000) : this.timeoutMs,
       signal,
     });
   }
@@ -217,6 +240,38 @@ export class HttpVergilClient implements VergilClient {
     });
   }
 
+  public async connectCliProvider(
+    input: ConnectCliProviderRequest,
+    signal?: AbortSignal,
+  ): Promise<ConnectCliProviderResponse> {
+    const validated = ConnectCliProviderRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/providers/cli/connect",
+      body: validated,
+      schema: ConnectCliProviderResponseSchema,
+      idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 25_000),
+      signal,
+    });
+  }
+
+  public async startCliLogin(
+    input: CliLoginRequest,
+    signal?: AbortSignal,
+  ): Promise<CliLoginResponse> {
+    const validated = CliLoginRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/providers/cli/login",
+      body: validated,
+      schema: CliLoginResponseSchema,
+      idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 15_000),
+      signal,
+    });
+  }
+
   public async testProviderConnection(
     input: TestProviderRequest = {},
     signal?: AbortSignal,
@@ -228,6 +283,7 @@ export class HttpVergilClient implements VergilClient {
       body: validated,
       schema: TestProviderResponseSchema,
       idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 25_000),
       signal,
     });
   }
@@ -265,9 +321,11 @@ export class HttpVergilClient implements VergilClient {
     extraHeaders?: Record<string, string>;
     schema: TSchema;
     idempotent: boolean;
+    timeoutMs?: number;
     signal?: AbortSignal | undefined;
   }): Promise<z.infer<TSchema>> {
     const maxAttempts = params.idempotent ? this.maxRetries + 1 : 1;
+    const effectiveTimeoutMs = params.timeoutMs ?? this.timeoutMs;
     let attempt = 0;
 
     while (attempt < maxAttempts) {
@@ -287,7 +345,7 @@ export class HttpVergilClient implements VergilClient {
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
       const onExternalAbort = () => controller.abort();
       params.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
@@ -419,8 +477,9 @@ export class TauriVergilClient implements DesktopControlClient {
 
   public getProviderSettings(
     signal?: AbortSignal,
+    options?: { refresh?: boolean },
   ): Promise<ProviderSettingsResponse> {
-    return this.httpFallback.getProviderSettings(signal);
+    return this.httpFallback.getProviderSettings(signal, options);
   }
 
   public updateProviderSettings(
@@ -428,6 +487,20 @@ export class TauriVergilClient implements DesktopControlClient {
     signal?: AbortSignal,
   ): Promise<ProviderSettingsResponse> {
     return this.httpFallback.updateProviderSettings(input, signal);
+  }
+
+  public connectCliProvider(
+    input: ConnectCliProviderRequest,
+    signal?: AbortSignal,
+  ): Promise<ConnectCliProviderResponse> {
+    return this.httpFallback.connectCliProvider(input, signal);
+  }
+
+  public startCliLogin(
+    input: CliLoginRequest,
+    signal?: AbortSignal,
+  ): Promise<CliLoginResponse> {
+    return this.httpFallback.startCliLogin(input, signal);
   }
 
   public testProviderConnection(

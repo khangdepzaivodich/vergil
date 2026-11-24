@@ -15,6 +15,13 @@ use uuid::Uuid;
 
 const MIN_EXPLAINER_BUDGET: Duration = Duration::from_millis(150);
 
+/// Supplies effective per-request pipeline time budgets so HTTP providers strictly keep
+/// the `< 4s` SLA while local CLI harnesses (`agy`, `codex`, `claude`) receive CLI-appropriate
+/// subprocess budgets without requiring a server restart.
+pub trait BudgetProvider: Send + Sync {
+    fn time_budgets(&self) -> TimeBudgets;
+}
+
 /// Parallel Multi-Agent pipeline runner adhering to the `< 4s` SLA (`US-20`, `US-21`).
 /// Never fabricates canned fallback answers: returns explicit `HarnessError` when the
 /// AI provider is unconfigured, timed out, or fails schema validation.
@@ -22,6 +29,7 @@ pub struct Orchestrator {
     specialists: Vec<Arc<dyn ScamAgent>>,
     explainer: Arc<dyn ExplainerAgent>,
     threshold_provider: Arc<dyn ThresholdProvider>,
+    budget_provider: Option<Arc<dyn BudgetProvider>>,
     fusion_policy: RiskFusionPolicy,
     budgets: TimeBudgets,
 }
@@ -37,6 +45,7 @@ impl Orchestrator {
             specialists,
             explainer,
             threshold_provider: Arc::new(DefaultThresholds),
+            budget_provider: None,
             fusion_policy: RiskFusionPolicy,
             budgets,
         }
@@ -48,14 +57,24 @@ impl Orchestrator {
         self
     }
 
+    #[must_use]
+    pub fn with_budget_provider(mut self, provider: Arc<dyn BudgetProvider>) -> Self {
+        self.budget_provider = Some(provider);
+        self
+    }
+
     pub async fn analyze(&self, request: &ScanRequest) -> Result<ScanReport, HarnessError> {
+        let budgets = self
+            .budget_provider
+            .as_ref()
+            .map_or(self.budgets, |provider| provider.time_budgets());
         let pipeline_start = Instant::now();
-        let pipeline_deadline = pipeline_start + self.budgets.total_pipeline_budget;
+        let pipeline_deadline = pipeline_start + budgets.total_pipeline_budget;
         let scan_id = Uuid::new_v4();
         let target_preview = build_safe_preview(&request.input);
 
         let mut findings = self
-            .run_specialists_parallel(request, &target_preview, pipeline_deadline)
+            .run_specialists_parallel(request, &target_preview, budgets, pipeline_deadline)
             .await?;
 
         let thresholds = self.threshold_provider.thresholds_for(request.channel);
@@ -67,6 +86,7 @@ impl Orchestrator {
                 &target_preview,
                 &fusion,
                 &findings,
+                budgets,
                 pipeline_deadline,
             )
             .await?;
@@ -127,6 +147,7 @@ impl Orchestrator {
         &self,
         request: &ScanRequest,
         target_preview: &str,
+        budgets: TimeBudgets,
         pipeline_deadline: Instant,
     ) -> Result<Vec<AgentFinding>, HarnessError> {
         let mut join_set = JoinSet::new();
@@ -138,7 +159,7 @@ impl Orchestrator {
             let req_clone = Arc::clone(&shared_request);
             let preview_clone = Arc::clone(&shared_preview);
             let remaining = pipeline_deadline.saturating_duration_since(Instant::now());
-            let budget = self.budgets.specialist_timeout.min(remaining);
+            let budget = budgets.specialist_timeout.min(remaining);
 
             join_set.spawn(async move {
                 let kind = agent.kind();
@@ -272,17 +293,18 @@ impl Orchestrator {
         target_preview: &str,
         fusion: &FusionOutcome,
         findings: &[AgentFinding],
+        budgets: TimeBudgets,
         pipeline_deadline: Instant,
     ) -> Result<ExplainerOutput, HarnessError> {
         let remaining = pipeline_deadline.saturating_duration_since(Instant::now());
         if remaining < MIN_EXPLAINER_BUDGET {
             record_agent_metrics(AgentKind::Explainer, "timeout", Duration::ZERO);
             return Err(HarnessError::Timeout(
-                u64::try_from(self.budgets.total_pipeline_budget.as_millis()).unwrap_or(u64::MAX),
+                u64::try_from(budgets.total_pipeline_budget.as_millis()).unwrap_or(u64::MAX),
             ));
         }
 
-        let budget = self.budgets.explainer_timeout.min(remaining);
+        let budget = budgets.explainer_timeout.min(remaining);
         let started = Instant::now();
         let input = ExplainerInput {
             request,

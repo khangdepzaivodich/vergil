@@ -17,7 +17,8 @@ pub use ipc::{
     ProtectionMode, ProtectionStatus, ScanStartedEvent,
 };
 pub use provider_config::{
-    mask_api_key_hint, CliHarnessStatus, LayaModeDto, LayaTriageSettingsUpdate,
+    mask_api_key_hint, CliAuthStatus, CliHarnessStatus, CliLoginRequest, CliLoginResponse,
+    ConnectCliProviderRequest, ConnectCliProviderResponse, LayaModeDto, LayaTriageSettingsUpdate,
     LayaTriageSettingsView, OpenAiCompatSettingsUpdate, OpenAiCompatSettingsView, ProviderKindDto,
     ProviderSettingsResponse, TestProviderRequest, TestProviderResponse,
     UpdateProviderSettingsRequest,

@@ -52,3 +52,4 @@ shared-contract
 
 - [SPEC-laya-local-triage.md](./SPEC-laya-local-triage.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-scam-detectors.md`)*
 - [SPEC-active-browser-monitor.md](./SPEC-active-browser-monitor.md) — Status: `implemented` *(folded into `SPEC-scam-detectors.md`, `SPEC-feedback-intel.md`, `SPEC-desktop-watcher.md`)*
+- [SPEC-one-click-cli-connect.md](./SPEC-one-click-cli-connect.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-ui-web-demo.md`)*

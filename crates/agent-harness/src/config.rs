@@ -19,11 +19,19 @@ impl ProviderKind {
             "openai_compatible" | "openai" => Ok(Self::OpenAiCompatible),
             "cli_claude" | "claude" => Ok(Self::CliClaude),
             "cli_codex" | "codex" => Ok(Self::CliCodex),
-            "cli_antigravity" | "antigravity" => Ok(Self::CliAntigravity),
+            "cli_antigravity" | "antigravity" | "agy" => Ok(Self::CliAntigravity),
             other => Err(HarnessError::Config(format!(
                 "unsupported LLM provider '{other}'"
             ))),
         }
+    }
+
+    #[must_use]
+    pub const fn is_cli(self) -> bool {
+        matches!(
+            self,
+            Self::CliClaude | Self::CliCodex | Self::CliAntigravity
+        )
     }
 
     #[must_use]
@@ -78,6 +86,9 @@ pub struct CliHarnessConfig {
     pub claude_bin: String,
     pub codex_bin: String,
     pub antigravity_bin: String,
+    pub claude_model: Option<String>,
+    pub codex_model: Option<String>,
+    pub antigravity_model: Option<String>,
 }
 
 impl Default for CliHarnessConfig {
@@ -85,7 +96,33 @@ impl Default for CliHarnessConfig {
         Self {
             claude_bin: "claude".to_owned(),
             codex_bin: "codex".to_owned(),
-            antigravity_bin: "antigravity".to_owned(),
+            antigravity_bin: "agy".to_owned(),
+            claude_model: None,
+            codex_model: None,
+            antigravity_model: Some("gemini-3.8-flash-low".to_owned()),
+        }
+    }
+}
+
+impl CliHarnessConfig {
+    #[must_use]
+    pub fn model_for(&self, kind: ProviderKind) -> Option<&str> {
+        let raw = match kind {
+            ProviderKind::CliClaude => self.claude_model.as_deref(),
+            ProviderKind::CliCodex => self.codex_model.as_deref(),
+            ProviderKind::CliAntigravity => self.antigravity_model.as_deref(),
+            ProviderKind::OpenAiCompatible => None,
+        };
+        raw.map(str::trim).filter(|m| !m.is_empty())
+    }
+
+    pub fn set_model(&mut self, kind: ProviderKind, model: Option<String>) {
+        let cleaned = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        match kind {
+            ProviderKind::CliClaude => self.claude_model = cleaned,
+            ProviderKind::CliCodex => self.codex_model = cleaned,
+            ProviderKind::CliAntigravity => self.antigravity_model = cleaned,
+            ProviderKind::OpenAiCompatible => {}
         }
     }
 }
@@ -105,6 +142,18 @@ impl Default for TimeBudgets {
             explainer_timeout: Duration::from_millis(1200),
             total_pipeline_budget: Duration::from_millis(3600),
             min_retry_margin: Duration::from_millis(800),
+        }
+    }
+}
+
+impl TimeBudgets {
+    #[must_use]
+    pub const fn cli_default() -> Self {
+        Self {
+            specialist_timeout: Duration::from_millis(20_000),
+            explainer_timeout: Duration::from_millis(20_000),
+            total_pipeline_budget: Duration::from_millis(42_000),
+            min_retry_margin: Duration::from_millis(4_000),
         }
     }
 }
@@ -209,6 +258,7 @@ pub struct HarnessConfig {
     pub cli_harness: CliHarnessConfig,
     pub laya_triage: LayaTriageConfig,
     pub budgets: TimeBudgets,
+    pub cli_budgets: TimeBudgets,
     pub retry: RetryPolicy,
     pub max_concurrent_llm_calls: usize,
     pub circuit_failure_threshold: u32,
@@ -230,6 +280,7 @@ impl Default for HarnessConfig {
             cli_harness: CliHarnessConfig::default(),
             laya_triage: LayaTriageConfig::default(),
             budgets: TimeBudgets::default(),
+            cli_budgets: TimeBudgets::cli_default(),
             retry: RetryPolicy::default(),
             max_concurrent_llm_calls: 12,
             circuit_failure_threshold: 5,
@@ -273,6 +324,15 @@ impl HarnessConfig {
         if let Some(bin) = env_non_empty("CLI_HARNESS_ANTIGRAVITY_BIN") {
             cfg.cli_harness.antigravity_bin = bin;
         }
+        if let Some(model) = env_non_empty("CLI_HARNESS_CLAUDE_MODEL") {
+            cfg.cli_harness.claude_model = Some(model);
+        }
+        if let Some(model) = env_non_empty("CLI_HARNESS_CODEX_MODEL") {
+            cfg.cli_harness.codex_model = Some(model);
+        }
+        if let Some(model) = env_non_empty("CLI_HARNESS_ANTIGRAVITY_MODEL") {
+            cfg.cli_harness.antigravity_model = Some(model);
+        }
 
         cfg.laya_triage.base_url = env_non_empty("LAYA_BASE_URL").unwrap_or_default();
         cfg.laya_triage.api_key = env_non_empty("LAYA_API_KEY").unwrap_or_default();
@@ -308,6 +368,12 @@ impl HarnessConfig {
             Duration::from_millis(parse_env_u64("HARNESS_EXPLAINER_TIMEOUT_MS", 1200)?);
         cfg.budgets.total_pipeline_budget =
             Duration::from_millis(parse_env_u64("HARNESS_TOTAL_BUDGET_MS", 3600)?);
+        cfg.cli_budgets.specialist_timeout =
+            Duration::from_millis(parse_env_u64("HARNESS_CLI_SPECIALIST_TIMEOUT_MS", 20_000)?);
+        cfg.cli_budgets.explainer_timeout =
+            Duration::from_millis(parse_env_u64("HARNESS_CLI_EXPLAINER_TIMEOUT_MS", 20_000)?);
+        cfg.cli_budgets.total_pipeline_budget =
+            Duration::from_millis(parse_env_u64("HARNESS_CLI_TOTAL_BUDGET_MS", 42_000)?);
         cfg.max_concurrent_llm_calls =
             usize::try_from(parse_env_u64("HARNESS_MAX_CONCURRENT_LLM_CALLS", 12)?).map_err(
                 |_| HarnessError::Config("HARNESS_MAX_CONCURRENT_LLM_CALLS overflow".to_owned()),
@@ -336,6 +402,15 @@ impl HarnessConfig {
                 "total_pipeline_budget must not exceed 4000ms SLA".to_owned(),
             ));
         }
+        if self.cli_budgets.total_pipeline_budget.is_zero()
+            || self.cli_budgets.specialist_timeout.is_zero()
+            || self.cli_budgets.explainer_timeout.is_zero()
+            || self.cli_budgets.total_pipeline_budget > Duration::from_millis(60_000)
+        {
+            return Err(HarnessError::Config(
+                "cli_budgets must be non-zero and not exceed 60000ms".to_owned(),
+            ));
+        }
         if !self.laya_triage.threshold.is_finite()
             || !(0.05..=0.95).contains(&self.laya_triage.threshold)
         {
@@ -352,6 +427,20 @@ impl HarnessConfig {
             .get(&kind)
             .copied()
             .unwrap_or(self.default_provider)
+    }
+
+    #[must_use]
+    pub fn uses_cli_provider(&self) -> bool {
+        self.default_provider.is_cli() || self.agent_provider_overrides.values().any(|k| k.is_cli())
+    }
+
+    #[must_use]
+    pub fn effective_budgets(&self) -> TimeBudgets {
+        if self.uses_cli_provider() {
+            self.cli_budgets
+        } else {
+            self.budgets
+        }
     }
 }
 

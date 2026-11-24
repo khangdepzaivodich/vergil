@@ -520,3 +520,245 @@ async fn connect_db_with_retry_attempts_multiple_times_before_failing() {
     assert!(result.is_err());
     assert!(start.elapsed() >= Duration::from_millis(55));
 }
+
+#[tokio::test]
+async fn cli_connect_and_login_endpoints_enforce_admin_gate_and_validation() -> TestResult {
+    let disabled_app = test_app(ServerConfig {
+        provider_admin_enabled: false,
+        ..ServerConfig::default()
+    })?;
+
+    let unauth_connect = disabled_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/connect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_ANTIGRAVITY"}"#))?,
+        )
+        .await?;
+    assert_eq!(unauth_connect.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_login = disabled_app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_CODEX"}"#))?,
+        )
+        .await?;
+    assert_eq!(unauth_login.status(), StatusCode::UNAUTHORIZED);
+
+    let app = test_app(ServerConfig::default())?;
+    let invalid_provider = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/connect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"OPENAI_COMPATIBLE"}"#))?,
+        )
+        .await?;
+    assert_eq!(invalid_provider.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let invalid_model = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/connect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"provider":"CLI_ANTIGRAVITY","model":"bad;rm"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(invalid_model.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+/// Live local CLI E2E proof against real installed `agy` and `codex` binaries.
+/// Run manually with:
+/// `cargo test -p backend-server --test server_integration live_cli_e2e -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "requires local authenticated agy/codex CLI binaries and network access"]
+async fn live_cli_e2e_agy_and_codex_connect_test_persist_and_scan() -> TestResult {
+    use agent_harness::ProviderManager;
+    use shared_contract::{CliAuthStatus, ConnectCliProviderResponse};
+    use std::fs;
+
+    let tmp_settings =
+        std::env::temp_dir().join(format!("vergil-live-cli-e2e-{}.json", Uuid::new_v4()));
+
+    let mut harness_cfg = HarnessConfig::default();
+    harness_cfg.openai_compat.api_key = "sk-live-e2e-must-not-touch-disk".to_owned();
+    harness_cfg.laya_triage.enabled = false;
+
+    let state = AppState::with_persistence_path(
+        ServerConfig {
+            request_timeout_secs: 15, // proves outer TimeoutLayer never cuts CLI scans early
+            ..ServerConfig::default()
+        },
+        None,
+        harness_cfg.clone(),
+        DetectorConfig::default(),
+        Some(tmp_settings.clone()),
+    )?;
+    let app = build_router(state);
+
+    // 1. Live probe
+    let probe_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/providers?refresh=true")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(probe_res.status(), StatusCode::OK);
+    let snap: ProviderSettingsResponse = read_json(probe_res.into_body()).await?;
+    let agy = snap
+        .cli_harnesses
+        .iter()
+        .find(|c| c.provider == ProviderKindDto::CliAntigravity)
+        .ok_or("missing CLI_ANTIGRAVITY status")?;
+    let codex = snap
+        .cli_harnesses
+        .iter()
+        .find(|c| c.provider == ProviderKindDto::CliCodex)
+        .ok_or("missing CLI_CODEX status")?;
+    println!(
+        "[PROBE] AGY={:?} bin={} models={} | CODEX={:?} bin={} account={:?}",
+        agy.auth_status,
+        agy.binary,
+        agy.available_models.len(),
+        codex.auth_status,
+        codex.binary,
+        codex.account_label
+    );
+    assert_eq!(agy.auth_status, CliAuthStatus::Authenticated);
+    assert!(!agy.available_models.is_empty());
+    assert_eq!(codex.auth_status, CliAuthStatus::Authenticated);
+
+    // 2. 1-click connect + live test Codex
+    let conn_codex_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/connect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_CODEX"}"#))?,
+        )
+        .await?;
+    assert_eq!(conn_codex_res.status(), StatusCode::OK);
+    let conn_codex: ConnectCliProviderResponse = read_json(conn_codex_res.into_body()).await?;
+    assert!(
+        conn_codex.ok,
+        "codex connect failed: {}",
+        conn_codex.message
+    );
+
+    let test_codex_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_CODEX"}"#))?,
+        )
+        .await?;
+    assert_eq!(test_codex_res.status(), StatusCode::OK);
+    let test_codex: TestProviderResponse = read_json(test_codex_res.into_body()).await?;
+    println!(
+        "[CODEX TEST] ok={} ms={} model={:?} msg={}",
+        test_codex.ok, test_codex.latency_ms, test_codex.model, test_codex.message
+    );
+    assert!(test_codex.ok, "codex test failed: {}", test_codex.message);
+
+    // 3. 1-click connect + live test Antigravity (agy)
+    let conn_agy_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/cli/connect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"provider":"CLI_ANTIGRAVITY","model":"gemini-3.8-flash-low"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(conn_agy_res.status(), StatusCode::OK);
+    let conn_agy: ConnectCliProviderResponse = read_json(conn_agy_res.into_body()).await?;
+    assert!(conn_agy.ok, "agy connect failed: {}", conn_agy.message);
+    assert!(
+        conn_agy
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.agent_overrides.is_empty()),
+        "1-click connect must clear stale per-agent overrides"
+    );
+
+    let test_agy_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"provider":"CLI_ANTIGRAVITY"}"#))?,
+        )
+        .await?;
+    assert_eq!(test_agy_res.status(), StatusCode::OK);
+    let test_agy: TestProviderResponse = read_json(test_agy_res.into_body()).await?;
+    println!(
+        "[AGY TEST] ok={} ms={} model={:?} msg={}",
+        test_agy.ok, test_agy.latency_ms, test_agy.model, test_agy.message
+    );
+    assert!(test_agy.ok, "agy test failed: {}", test_agy.message);
+
+    // 4. Verify persistence + zero secret leak on disk + reload after restart
+    let saved_json = fs::read_to_string(&tmp_settings)?;
+    assert!(!saved_json.contains("sk-live-e2e-must-not-touch-disk"));
+    assert!(saved_json.contains("CLI_ANTIGRAVITY"));
+    assert!(saved_json.contains("gemini-3.8-flash-low"));
+
+    let reloaded = ProviderManager::with_persistence_path(harness_cfg, Some(tmp_settings.clone()))?;
+    assert_eq!(reloaded.active_backend_label(), "cli_antigravity");
+
+    // 5. Real multi-agent POST /api/v1/scans via AGY
+    let scan_res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/scans")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"channel":"WEB_URL","input":{"type":"URL","url":"https://momo-vn.com/qua","pageTitle":"Nhan qua tri an MoMo 5 trieu","extractedText":"Chuc mung ban trung thuong. Nhap ma OTP va so the ngan hang trong 2 phut de nhan tien."}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(scan_res.status(), StatusCode::OK);
+    let report: ScanReport = read_json(scan_res.into_body()).await?;
+    println!(
+        "[REAL AGY SCAN] risk={:?} score={} action={:?} ms={} verify_q={} headline={}",
+        report.risk_level,
+        report.risk_score,
+        report.recommended_action,
+        report.total_latency_ms,
+        report.verify_questions.len(),
+        report.headline_vi
+    );
+    assert!(matches!(
+        report.risk_level,
+        RiskLevel::High | RiskLevel::Critical
+    ));
+    assert!(!report.verify_questions.is_empty());
+
+    let _ = fs::remove_file(&tmp_settings);
+    Ok(())
+}

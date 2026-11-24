@@ -37,7 +37,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.intel_store.hydrate_from_db().await;
     let warmup_providers = std::sync::Arc::clone(&state.providers);
     tokio::spawn(async move {
-        warmup_providers.warmup_local_laya().await;
+        tokio::join!(
+            warmup_providers.warmup_local_laya(),
+            warmup_providers.warmup_cli_probes(),
+        );
     });
     let router = build_router(state);
 
