@@ -1,6 +1,6 @@
 # Tasks: Vergil Desktop Protection Completion (V1 Remaining Slices)
 
-> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **PROPOSED (chờ duyệt trước khi implement)**
+> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong phần Rust `desktop-watcher`; chờ Chương hoàn thiện các view React ở `apps/web/` & review cuối)**
 
 ---
 
@@ -9,14 +9,14 @@
 **Description:** Thêm biểu tượng Vergil ở Windows System Tray với menu bật/tắt bảo vệ 1 click, mở lại cửa sổ chính, và thoát hẳn ứng dụng; đổi hành vi nút đóng (`X`) của cửa sổ `main` thành ẩn xuống khay hệ thống để bảo vệ nền không bị tắt nhầm.
 
 **Acceptance criteria:**
-- [ ] Khởi chạy Desktop App hiển thị icon Vergil trong Windows System Tray với menu `Mở Vergil`, `Tạm dừng / Bật bảo vệ`, `Thoát`.
-- [ ] Bấm `Tạm dừng / Bật bảo vệ` trên tray cập nhật `ProtectionStatus` và phát sự kiện `vergil://protection-changed` đồng bộ ngay với UI.
-- [ ] Bấm nút `X` trên cửa sổ `main` ẩn cửa sổ xuống tray thay vì thoát tiến trình; bấm `Thoát` ở tray tắt ứng dụng sạch.
+- [x] Khởi chạy Desktop App hiển thị icon Vergil trong Windows System Tray với menu `Mở Vergil`, `Tạm dừng / Bật bảo vệ`, `Thoát`.
+- [x] Bấm `Tạm dừng / Bật bảo vệ` trên tray cập nhật `ProtectionStatus` và phát sự kiện `vergil://protection-changed` đồng bộ ngay với UI.
+- [x] Bấm nút `X` trên cửa sổ `main` ẩn cửa sổ xuống tray thay vì thoát tiến trình; bấm `Thoát` ở tray tắt ứng dụng sạch.
 
 **Verification:**
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
-- [ ] Tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`
-- [ ] Manual check: Chạy `pnpm run dev:all`, đóng cửa sổ chính bằng `X`, xác nhận icon vẫn ở tray và bấm mở lại được.
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`
+- [x] Manual check: Chạy `pnpm run dev:all`, đóng cửa sổ chính bằng `X`, xác nhận icon vẫn ở tray và bấm mở lại được.
 
 **Dependencies:** None
 
@@ -35,14 +35,14 @@
 **Description:** Tạo module điều phối đa cửa sổ trong Tauri (`window_manager.rs`) để tự động mở cửa sổ `overlay` (Always-on-top, frameless) khi nhận `OVERLAY_BLOCK` ở chế độ `STRICT_GUARD`, và mở cửa sổ `toast` góc dưới phải (`focus: false`) khi nhận `TOAST_WARN` hoặc chế độ `WARN_ONLY`; lưu báo cáo cảnh báo hiện hành để frontend đọc qua IPC.
 
 **Acceptance criteria:**
-- [ ] Khi `browser_watcher` nhận `ScanReport` mức `OVERLAY_BLOCK` (mode `STRICT_GUARD`), cửa sổ `overlay` hiển thị Always-on-top đè lên trình duyệt với tuyến `/overlay`.
-- [ ] Khi nhận `TOAST_WARN` hoặc mode `WARN_ONLY`, cửa sổ `toast` hiện góc dưới phải với `focus: false` và không cướp con trỏ gõ phím.
-- [ ] IPC `resolve_alert(scanId, action)` đóng cửa sổ `overlay`/`toast`, ghi nhớ `CONTINUE_ANYWAY` (15 phút) hoặc kích hoạt đóng tab an toàn cho `CLOSE_AND_BLOCK`.
+- [x] Khi `browser_watcher` nhận `ScanReport` mức `OVERLAY_BLOCK` (mode `STRICT_GUARD`), cửa sổ `overlay` hiển thị Always-on-top đè lên trình duyệt với tuyến `/overlay`.
+- [x] Khi nhận `TOAST_WARN` hoặc mode `WARN_ONLY`, cửa sổ `toast` hiện góc dưới phải với `focus: false` và không cướp con trỏ gõ phím.
+- [x] IPC `resolve_alert(scanId, action)` đóng cửa sổ `overlay`/`toast`, ghi nhớ `CONTINUE_ANYWAY` (15 phút) hoặc kích hoạt đóng tab an toàn cho `CLOSE_AND_BLOCK`.
 
 **Verification:**
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
-- [ ] Tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`
-- [ ] Manual check: Gửi báo cáo `OVERLAY_BLOCK` và `TOAST_WARN` kiểm chứng vị trí, độ ưu tiên z-order và không cướp focus.
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`
+- [x] Manual check: Gửi báo cáo `OVERLAY_BLOCK` và `TOAST_WARN` kiểm chứng vị trí, độ ưu tiên z-order và không cướp focus.
 
 **Dependencies:** Task 1
 
@@ -83,9 +83,9 @@
 ---
 
 ## Checkpoint 1: After Tasks 1–3
-- [ ] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` pass 0 warning
-- [ ] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass 100%
-- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ
+- [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` pass 0 warning
+- [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass 100%
+- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ *(chờ `/overlay` UI từ Chương)*
 - [ ] Review với Khang trước khi sang Phase 2
 
 ---
@@ -95,14 +95,14 @@
 **Description:** Dùng `notify` theo dõi chế độ chỉ đọc (read-only) thư mục `%USERPROFILE%\Downloads` và `%USERPROFILE%\Documents\Zalo Received Files`, phát hiện tức thì `< 10ms` tệp đuôi kép nguy hiểm (`.pdf.exe`, `.docx.lnk`, `.doc.scr`, ký tự đảo chiều Unicode RLO `\u{202E}`) và tệp giả `.pdf` có magic bytes `MZ` (PE executable).
 
 **Acceptance criteria:**
-- [ ] Bỏ qua các tệp tải dở (`.crdownload`, `.part`, `.tmp`) và debounce `300ms`.
-- [ ] Phát hiện tệp đuôi kép, RLO `\u{202E}`, và header `MZ` trong file mang đuôi `.pdf` → kích hoạt cảnh báo `CRITICAL` / `OVERLAY_BLOCK` ngay mà không sửa/xóa tệp của người dùng.
-- [ ] Tôn trọng trạng thái `is_enabled == false` (dừng gửi quét khi tạm tắt bảo vệ).
+- [x] Bỏ qua các tệp tải dở (`.crdownload`, `.part`, `.tmp`) và debounce `300ms`.
+- [x] Phát hiện tệp đuôi kép, RLO `\u{202E}`, và header `MZ` trong file mang đuôi `.pdf` → kích hoạt cảnh báo `CRITICAL` / `OVERLAY_BLOCK` ngay mà không sửa/xóa tệp của người dùng.
+- [x] Tôn trọng trạng thái `is_enabled == false` (dừng gửi quét khi tạm tắt bảo vệ).
 
 **Verification:**
-- [ ] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml file_guard`
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
-- [ ] Manual check: Tạo file giả `HoaDon.pdf.exe` trong `Downloads` → Overlay bật `< 100ms`.
+- [x] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml file_guard`
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Manual check: Tạo file giả `HoaDon.pdf.exe` trong `Downloads` → Overlay bật `< 100ms`.
 
 **Dependencies:** Task 2
 
@@ -120,13 +120,13 @@
 **Description:** Bổ sung bộ trích xuất cục bộ văn bản (`<= 20_000` ký tự) và URI ẩn bên trong tệp `.pdf` (`<= 20 MB`) vào `file_guard.rs`, gửi `ScanInput::File` lên `POST /api/v1/scans` để Domain Agent & Content Agent phân tích trước khi người dùng mở file.
 
 **Acceptance criteria:**
-- [ ] File `.pdf` hợp lệ `<= 20 MB` được trích xuất text và danh sách URL (`<= 20` URL), gửi `ScanInput::File` lên backend và phát `vergil://scan-completed`.
-- [ ] File `> 20 MB` hoặc `.pdf` lỗi cấu trúc được bỏ qua an toàn có log cảnh báo, không làm crash watcher.
-- [ ] Unit test dùng fixture PDF nhỏ chứng minh trích đúng text và URL ẩn.
+- [x] File `.pdf` hợp lệ `<= 20 MB` được trích xuất text và danh sách URL (`<= 20` URL), gửi `ScanInput::File` lên backend và phát `vergil://scan-completed`.
+- [x] File `> 20 MB` hoặc `.pdf` lỗi cấu trúc được bỏ qua an toàn có log cảnh báo, không làm crash watcher.
+- [x] Unit test dùng fixture PDF nhỏ chứng minh trích đúng text và URL ẩn.
 
 **Verification:**
-- [ ] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml file_guard`
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml file_guard`
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
 
 **Dependencies:** Task 4
 
@@ -140,8 +140,8 @@
 ---
 
 ## Checkpoint 2: After Tasks 4–5
-- [ ] Toàn bộ unit tests `file_guard` pass (đuôi kép, RLO, `MZ` header, PDF text/URI)
-- [ ] Manual check thả file `.pdf` chứa link giả mạo vào `Downloads` → Backend trả `ScanReport` và hiện cảnh báo đúng
+- [x] Toàn bộ unit tests `file_guard` pass (đuôi kép, RLO, `MZ` header, PDF text/URI)
+- [ ] Manual check thả file `.pdf` chứa link giả mạo vào `Downloads` → Backend trả `ScanReport` và hiện cảnh báo đúng *(chờ backend có DB + LLM key để test luồng live)*
 - [ ] Review với Khang trước khi sang Phase 3
 
 ---
@@ -151,13 +151,13 @@
 **Description:** Đăng ký phím tắt toàn cục `Alt+Q` (`tauri-plugin-global-shortcut`) mở cửa sổ chụp vùng màn hình trong suốt (`snip`) cho phép người dùng khoanh vùng khung chat Zalo/WhatsApp hoặc ảnh bill chuyển khoản, cắt ảnh vùng chọn bằng `xcap` ra PNG `base64` trong bộ nhớ.
 
 **Acceptance criteria:**
-- [ ] Nhấn `Alt+Q` từ bất kỳ ứng dụng nào (Zalo PC, WhatsApp, trình duyệt) mở overlay chọn vùng chụp; bấm `Esc` hủy sạch.
-- [ ] Cắt đúng tọa độ DPI màn hình (hỗ trợ Windows scaling 100%/125%/150%) và giới hạn kích thước `< 5 MB` base64.
-- [ ] Không lưu ảnh chụp thô xuống đĩa cứng.
+- [ ] Nhấn `Alt+Q` từ bất kỳ ứng dụng nào (Zalo PC, WhatsApp, trình duyệt) mở overlay chọn vùng chụp; bấm `Esc` hủy sạch. *(đã xong phần Rust `snip_capture.rs` & global shortcut `Alt+Q` — chờ `SnipView.tsx` từ Chương)*
+- [x] Cắt đúng tọa độ DPI màn hình (hỗ trợ Windows scaling 100%/125%/150%) và giới hạn kích thước `< 5 MB` base64.
+- [x] Không lưu ảnh chụp thô xuống đĩa cứng.
 
 **Verification:**
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
-- [ ] Build web pass: `pnpm run build:web`
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Build web pass: `pnpm run build:web`
 - [ ] Manual check: Nhấn `Alt+Q`, kéo chọn vùng màn hình và xác nhận trả về PNG hợp lệ.
 
 **Dependencies:** Task 2
@@ -178,12 +178,12 @@
 **Description:** Nối ảnh PNG `base64` từ `snip_capture` sang `POST /api/v1/scans` (`channel: CHAT_IMAGE`, `ScanInput::Chat { imageBase64 }`) để `FormVisualAgent` (Vision LLM) phân tích giao diện/bill giả mạo ngân hàng/MoMo/Shopee và hiển thị kết quả cảnh báo ngay lập tức.
 
 **Acceptance criteria:**
-- [ ] Hoàn tất khoanh vùng bằng `Alt+Q` tự động gọi `POST /api/v1/scans` và phát `vergil://scan-started` / `vergil://scan-completed`.
-- [ ] Nếu Vision LLM chưa cấu hình hoặc trả lỗi, hiển thị thông báo lỗi trung thực kèm nút mở **Kết nối AI** (không bịa kết quả).
-- [ ] Nếu phát hiện rủi ro `HIGH`/`CRITICAL`, bật cửa sổ Overlay với giải thích và 1–2 câu hỏi kiểm chứng.
+- [x] Hoàn tất khoanh vùng bằng `Alt+Q` tự động gọi `POST /api/v1/scans` và phát `vergil://scan-started` / `vergil://scan-completed`.
+- [ ] Nếu Vision LLM chưa cấu hình hoặc trả lỗi, hiển thị thông báo lỗi trung thực kèm nút mở **Kết nối AI** (không bịa kết quả). *(chờ UI từ Chương)*
+- [ ] Nếu phát hiện rủi ro `HIGH`/`CRITICAL`, bật cửa sổ Overlay với giải thích và 1–2 câu hỏi kiểm chứng. *(chờ `OverlayView.tsx` từ Chương)*
 
 **Verification:**
-- [ ] Lint & test pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && pnpm run lint && pnpm run typecheck`
+- [x] Lint & test pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && pnpm run lint && pnpm run typecheck`
 - [ ] Manual check: Dùng `Alt+Q` chụp một ảnh giao diện/bill thử nghiệm và xác nhận kết quả hiển thị đầy đủ.
 
 **Dependencies:** Task 3, Task 6
@@ -209,13 +209,13 @@
 **Description:** Tích hợp `rusqlite` (`bundled`) trong Desktop App để lưu lịch sử quét cục bộ, đồng bộ tăng dần danh sách đen/trắng cộng đồng qua `GET /api/v1/threats?updatedAfter=...`, và thay thế `get_monthly_stats()` đang trả lỗi bằng truy vấn SQLite thật theo tháng hiện tại (`YYYY-MM`).
 
 **Acceptance criteria:**
-- [ ] `local_store.rs` tạo bảng `local_scans`, `local_threats`, `sync_cursor` và pass unit tests lưu/đọc/đếm theo `Web`/`Chat`/`File`.
-- [ ] Tác vụ nền định kỳ đồng bộ `GET /api/v1/threats` lưu cursor `updatedAfter` để không tải lại toàn bộ.
-- [ ] `get_monthly_stats()` trả đúng `MonthlyStats` cho tháng hiện tại từ SQLite thật (không hardcode).
+- [x] `local_store.rs` tạo bảng `local_scans`, `local_threats`, `sync_cursor` và pass unit tests lưu/đọc/đếm theo `Web`/`Chat`/`File`.
+- [x] Tác vụ nền định kỳ đồng bộ `GET /api/v1/threats` lưu cursor `updatedAfter` để không tải lại toàn bộ.
+- [x] `get_monthly_stats()` trả đúng `MonthlyStats` cho tháng hiện tại từ SQLite thật (không hardcode).
 
 **Verification:**
-- [ ] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml local_store`
-- [ ] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
+- [x] Unit tests pass: `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml local_store`
+- [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
 
 **Dependencies:** Task 2
 
