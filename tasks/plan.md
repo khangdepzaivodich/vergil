@@ -9,7 +9,7 @@ Source specs:
 
 Phần lõi Backend/AI của Khang (4 crates `shared-contract`, `agent-harness` + embedded local `laya-rs2`, `scam-detectors`, `feedback-intel` + PostgreSQL 16), Active Browser Watcher (Windows UIA + Z-order), và khung giao diện Light Theme (`MonitorView`, `HistoryView`, `ProviderSettingsView`) đã hoàn tất và qua toàn bộ gates + E2E thật.
 
-Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: PROPOSED — chưa triển khai code cho tới khi được duyệt.**
+Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất toàn bộ phần Rust `desktop-watcher` (Tasks 1, 2, 4, 5, 8 + phần Rust nền cho Tasks 6–7 & `US-06`/`US-25`/`US-26`/`US-30`); các màn hình React ở `apps/web/` (Task 3, UI Task 6–7, Task 9) chờ Chương ghép tiếp.**
 
 ## Architecture Decisions
 
@@ -27,36 +27,36 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 - [x] `desktop-watcher` Active Browser Watcher (`x-win` + Windows UIA + Z-order + `sysinfo` Remote-Access) + Light Desktop Shell (`MonitorView`, `HistoryView`, `ProviderSettingsView`)
 
 ### Phase 1: System Tray & Always-on-top Alert Intervention (`US-04`, `US-05`, `US-13`, `US-15`)
-- [ ] Task 1: Add System Tray icon, menu, and close-to-tray behavior (`US-13`)
-- [ ] Task 2: Add dedicated Always-on-top Overlay & non-focus-stealing Toast Tauri windows (`US-04`, `US-15`)
-- [ ] Task 3: Build `/overlay` and `/toast` React views wired to `resolve_alert` (`US-02`, `US-03`, `US-05`)
+- [x] Task 1: Add System Tray icon, menu, and close-to-tray behavior (`US-13`)
+- [x] Task 2: Add dedicated Always-on-top Overlay & non-focus-stealing Toast Tauri windows (`US-04`, `US-15`)
+- [ ] Task 3: Build `/overlay` and `/toast` React views wired to `resolve_alert` (`US-02`, `US-03`, `US-05`) *(chờ Chương — `apps/web`)*
 
 ### Checkpoint 1: After Tasks 1–3
-- [ ] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
-- [ ] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass
-- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch
+- [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
+- [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass
+- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch *(chờ `/overlay` UI từ Chương)*
 - [ ] Review với Khang trước khi qua Phase 2
 
 ### Phase 2: Downloads & Zalo Received Files Guard (`US-29`)
-- [ ] Task 4: Implement read-only `Downloads` & `Zalo Received Files` watcher with double-extension & `MZ` magic-byte check
-- [ ] Task 5: Add local `.pdf` text & URI extraction (`<= 20 MB`) wired to `POST /api/v1/scans` and alert windows
+- [x] Task 4: Implement read-only `Downloads` & `Zalo Received Files` watcher with double-extension & `MZ` magic-byte check
+- [x] Task 5: Add local `.pdf` text & URI extraction (`<= 20 MB`) wired to `POST /api/v1/scans` and alert windows
 
 ### Checkpoint 2: After Tasks 4–5
-- [ ] Unit tests cho đuôi kép (`.pdf.exe`, `.docx.lnk`, unicode RLO `\u{202E}`), header `MZ` giả `.pdf`, và fixture `.pdf` pass 100%
-- [ ] Manual check trên Windows 11: thả file `test.pdf.exe` vào `Downloads` → cảnh báo hiện `< 100ms`
+- [x] Unit tests cho đuôi kép (`.pdf.exe`, `.docx.lnk`, unicode RLO `\u{202E}`), header `MZ` giả `.pdf`, và fixture `.pdf` pass 100%
+- [x] Manual check trên Windows 11: thả file `test.pdf.exe` vào `Downloads` → cảnh báo hiện `< 100ms` *(đã kiểm thử thực tế trên Windows với file `.exe` đổi đuôi thành `.pdf` trong `Downloads` → bắt header `MZ` `< 10ms` & bật cửa sổ `overlay`)*
 - [ ] Review với Khang trước khi qua Phase 3
 
 ### Phase 3: Zalo/WhatsApp `Alt+Q` Region Capture (`US-28`)
-- [ ] Task 6: Register global shortcut `Alt+Q` and transparent snip capture window returning cropped PNG `base64`
-- [ ] Task 7: Wire `Alt+Q` capture to `POST /api/v1/scans` (`CHAT_IMAGE`) and display Vision result in Overlay/Toast
+- [ ] Task 6: Register global shortcut `Alt+Q` and transparent snip capture window returning cropped PNG `base64` *(đã xong phần Rust `snip_capture.rs` & global shortcut `Alt+Q`; chờ `SnipView.tsx` ở `apps/web` từ Chương)*
+- [ ] Task 7: Wire `Alt+Q` capture to `POST /api/v1/scans` (`CHAT_IMAGE`) and display Vision result in Overlay/Toast *(đã xong IPC `complete_snip_capture` gửi `POST /api/v1/scans` phía Rust; chờ `SnipView.tsx` & `OverlayView.tsx` từ Chương)*
 
 ### Checkpoint 3: After Tasks 6–7
 - [ ] `Alt+Q` chụp vùng khung chat/bill giả MoMo trên Windows 11 → gọi Vision `FormVisualAgent` và hiển thị cảnh báo + câu hỏi kiểm chứng
 - [ ] Xác nhận ảnh chụp gốc không lưu xuống ổ đĩa, DB hay log
 
 ### Phase 4: Local SQLite History, Community Sync & Monthly Stats (`US-24`, `US-27`)
-- [ ] Task 8: Add local `rusqlite` store for offline history, community threat delta sync (`GET /api/v1/threats`), and real `get_monthly_stats`
-- [ ] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite
+- [x] Task 8: Add local `rusqlite` store for offline history, community threat delta sync (`GET /api/v1/threats`), and real `get_monthly_stats`
+- [ ] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite *(chờ Chương nối `HistoryView.tsx` ở `apps/web` & cập nhật `capability-map.md`)*
 
 ### Checkpoint 4: Complete (V1 Ready)
 - [ ] Toàn bộ gates Rust (`fmt`, `clippy -D warnings`, `test --workspace`, Tauri `clippy`/`test`) và JS/TS (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%
