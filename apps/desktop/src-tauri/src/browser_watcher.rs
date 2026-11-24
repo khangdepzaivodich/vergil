@@ -1,15 +1,14 @@
 use crate::commands::DesktopRuntimeState;
 use chrono::Utc;
 use shared_contract::{
-    ActiveBrowserSnapshot, BrowserActivityEvent, ProtectionMode, RecommendedAction, ScanChannel,
-    ScanInput, ScanReport, ScanRequest, ScanStartedEvent, TriageDecision, TriageRequest,
-    TriageResponse, TriageSource,
+    ActiveBrowserSnapshot, BrowserActivityEvent, ScanChannel, ScanInput, ScanReport, ScanRequest,
+    ScanStartedEvent, TriageDecision, TriageRequest, TriageResponse, TriageSource,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessesToUpdate, System};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 use url::Url;
 use uuid::Uuid;
@@ -42,6 +41,7 @@ pub struct CapturedBrowserTab {
     pub window_title: String,
     pub url: String,
     pub host: String,
+    pub window_hwnd: isize,
 }
 
 /// Captures the currently focused browser tab (or the top-most visible browser window in Z-order
@@ -58,6 +58,7 @@ pub fn capture_active_browser() -> Option<CapturedBrowserTab> {
         window_title: win.title,
         url,
         host,
+        window_hwnd: isize::try_from(win.id).unwrap_or(0),
     })
 }
 
@@ -246,29 +247,130 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             state.set_active_browser(snapshot.clone());
             let _ = app.emit("vergil://active-browser", &snapshot);
 
-            if let Some(last_seen) = seen_urls.get(&tab.url) {
-                if last_seen.elapsed() < URL_CACHE_TTL {
-                    continue;
-                }
+            if let Some(blocked_report) = state.blocked_report_for_host(&tab.host) {
+                let _ = app.emit("vergil://scan-completed", &blocked_report);
+                crate::window_manager::present_scan_alert(
+                    &app,
+                    &state,
+                    &blocked_report,
+                    Some(tab.window_hwnd),
+                    Some(&tab.host),
+                );
+                continue;
             }
+
             if state.is_host_temporarily_allowed(&tab.host) {
                 continue;
+            }
+
+            let early_remote_tools = if crate::prefilter::is_vn_finance_or_gov_host(&tab.host) {
+                detect_active_remote_tools(&mut sys)
+            } else {
+                Vec::new()
+            };
+
+            if early_remote_tools.is_empty() {
+                if let Some(last_seen) = seen_urls.get(&tab.url) {
+                    if last_seen.elapsed() < URL_CACHE_TTL {
+                        continue;
+                    }
+                }
             }
             if seen_urls.len() >= MAX_URL_CACHE {
                 seen_urls.retain(|_, ts| ts.elapsed() < URL_CACHE_TTL);
             }
             seen_urls.insert(tab.url.clone(), Instant::now());
 
-            let triage_req = TriageRequest {
-                url: tab.url.clone(),
-                window_title: Some(tab.window_title.clone()),
-                browser_name: Some(tab.browser_name.clone()),
-                page_excerpt: None,
-            };
+            let prefilter_outcome = crate::prefilter::evaluate_url_prefilter(
+                &tab.url,
+                &tab.host,
+                &early_remote_tools,
+                state.local_store().map(Arc::as_ref),
+            );
 
-            let triage = match call_backend_triage(&state, &triage_req).await {
-                Ok(t) => t,
-                Err(err) => {
+            let triage = match prefilter_outcome {
+                crate::prefilter::LocalPrefilterOutcome::RemoteAccessUrgent { report } => {
+                    state.record_local_scan(&report);
+                    let _ = app.emit("vergil://scan-completed", &report);
+                    crate::window_manager::present_scan_alert(
+                        &app,
+                        &state,
+                        &report,
+                        Some(tab.window_hwnd),
+                        Some(&tab.host),
+                    );
+                    let event = BrowserActivityEvent {
+                        id: Uuid::new_v4(),
+                        observed_at: Utc::now(),
+                        browser_name: tab.browser_name.clone(),
+                        window_title: tab.window_title.clone(),
+                        url: tab.url.clone(),
+                        host: tab.host.clone(),
+                        triage: TriageResponse {
+                            should_scan: true,
+                            decision: TriageDecision::ScanUntrustedUnknown,
+                            source: TriageSource::LocalGate,
+                            confidence: 1.0,
+                            reason_vi: "Phát hiện điều khiển từ xa khi truy cập trang tài chính."
+                                .to_owned(),
+                            latency_ms: 1,
+                        },
+                        scan_report: Some(report),
+                        scan_error: None,
+                    };
+                    state.push_activity(event.clone());
+                    let _ = app.emit("vergil://browser-activity", &event);
+
+                    let remote_req = ScanRequest {
+                        client_id: Some(state.client_id()),
+                        channel: ScanChannel::RemoteAccess,
+                        input: ScanInput::Url {
+                            url: tab.url,
+                            page_title: Some(tab.window_title),
+                            html_snippet: None,
+                            extracted_text: None,
+                            screenshot_base64: None,
+                            active_remote_tools: early_remote_tools,
+                        },
+                        client_latency_ms: Some(1),
+                    };
+                    let _ = call_backend_scan(&state, &remote_req).await;
+                    continue;
+                }
+                crate::prefilter::LocalPrefilterOutcome::BlockBlacklisted { report } => {
+                    state.record_local_scan(&report);
+                    let _ = app.emit("vergil://scan-completed", &report);
+                    crate::window_manager::present_scan_alert(
+                        &app,
+                        &state,
+                        &report,
+                        Some(tab.window_hwnd),
+                        Some(&tab.host),
+                    );
+                    let event = BrowserActivityEvent {
+                        id: Uuid::new_v4(),
+                        observed_at: Utc::now(),
+                        browser_name: tab.browser_name,
+                        window_title: tab.window_title,
+                        url: tab.url,
+                        host: tab.host,
+                        triage: TriageResponse {
+                            should_scan: true,
+                            decision: TriageDecision::ScanCommunityBlacklist,
+                            source: TriageSource::CommunityList,
+                            confidence: 0.99,
+                            reason_vi: "Tên miền nằm trong danh sách chặn cộng đồng cục bộ."
+                                .to_owned(),
+                            latency_ms: 1,
+                        },
+                        scan_report: Some(report),
+                        scan_error: None,
+                    };
+                    state.push_activity(event.clone());
+                    let _ = app.emit("vergil://browser-activity", &event);
+                    continue;
+                }
+                crate::prefilter::LocalPrefilterOutcome::AllowWhitelisted { reason_vi } => {
                     let event = BrowserActivityEvent {
                         id: Uuid::new_v4(),
                         observed_at: Utc::now(),
@@ -278,18 +380,66 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                         host: tab.host,
                         triage: TriageResponse {
                             should_scan: false,
-                            decision: TriageDecision::ScanUntrustedUnknown,
-                            source: TriageSource::LocalGate,
-                            confidence: 0.0,
-                            reason_vi: "Không thể gọi lớp lọc triage.".to_owned(),
-                            latency_ms: 0,
+                            decision: TriageDecision::SkipCommunityWhitelist,
+                            source: TriageSource::CommunityList,
+                            confidence: 1.0,
+                            reason_vi,
+                            latency_ms: 1,
                         },
                         scan_report: None,
-                        scan_error: Some(err),
+                        scan_error: None,
                     };
                     state.push_activity(event.clone());
                     let _ = app.emit("vergil://browser-activity", &event);
                     continue;
+                }
+                crate::prefilter::LocalPrefilterOutcome::EscalateToScan { .. } => TriageResponse {
+                    should_scan: true,
+                    decision: TriageDecision::ScanLookalike,
+                    source: TriageSource::LocalGate,
+                    confidence: 0.9,
+                    reason_vi: "Phát hiện tên miền có dấu hiệu giả mạo thương hiệu Việt Nam."
+                        .to_owned(),
+                    latency_ms: 1,
+                },
+                crate::prefilter::LocalPrefilterOutcome::ContinueToTriage => {
+                    let triage_req = TriageRequest {
+                        url: tab.url.clone(),
+                        window_title: Some(tab.window_title.clone()),
+                        browser_name: Some(tab.browser_name.clone()),
+                        page_excerpt: None,
+                    };
+
+                    match call_backend_triage(&state, &triage_req).await {
+                        Ok(t) => {
+                            state.set_backend_connected(true);
+                            t
+                        }
+                        Err(err) => {
+                            state.set_backend_connected(false);
+                            let event = BrowserActivityEvent {
+                                id: Uuid::new_v4(),
+                                observed_at: Utc::now(),
+                                browser_name: tab.browser_name,
+                                window_title: tab.window_title,
+                                url: tab.url,
+                                host: tab.host,
+                                triage: TriageResponse {
+                                    should_scan: false,
+                                    decision: TriageDecision::ScanUntrustedUnknown,
+                                    source: TriageSource::LocalGate,
+                                    confidence: 0.0,
+                                    reason_vi: "Không thể gọi lớp lọc triage.".to_owned(),
+                                    latency_ms: 0,
+                                },
+                                scan_report: None,
+                                scan_error: Some(err),
+                            };
+                            state.push_activity(event.clone());
+                            let _ = app.emit("vergil://browser-activity", &event);
+                            continue;
+                        }
+                    }
                 }
             };
 
@@ -334,15 +484,22 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
 
             let (scan_report, scan_error) = match call_backend_scan(&state, &scan_req).await {
                 Ok(report) => {
+                    state.set_backend_connected(true);
+                    state.record_local_scan(&report);
                     let _ = app.emit("vergil://scan-completed", &report);
-                    if report.recommended_action == RecommendedAction::OverlayBlock
-                        && state.protection_mode() == ProtectionMode::StrictGuard
-                    {
-                        bring_main_window_to_front(&app);
-                    }
+                    crate::window_manager::present_scan_alert(
+                        &app,
+                        &state,
+                        &report,
+                        Some(tab.window_hwnd),
+                        Some(&tab.host),
+                    );
                     (Some(report), None)
                 }
-                Err(err) => (None, Some(err)),
+                Err(err) => {
+                    state.set_backend_connected(false);
+                    (None, Some(err))
+                }
             };
 
             let event = BrowserActivityEvent {
@@ -414,14 +571,6 @@ async fn call_backend_scan(
         .map_err(|e| format!("Failed to decode ScanReport: {e}"))
 }
 
-fn bring_main_window_to_front(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
-}
-
 fn detect_active_remote_tools(sys: &mut System) -> Vec<String> {
     // Prefer open desktop windows so idle Windows background daemons
     // (TeamViewer_Service, UltraViewer_Service, AnyDesk Session 0 service)
@@ -466,6 +615,7 @@ pub fn match_active_remote_tool(exec_name: &str, app_name: &str) -> Option<&'sta
         || exec.contains("daemon")
         || exec.contains("updater")
         || exec.contains("crash")
+        || exec.contains("installer")
     {
         return None;
     }
@@ -576,6 +726,13 @@ mod tests {
             match_active_remote_tool("UltraViewer_Service.exe", ""),
             None
         );
+        assert_eq!(match_active_remote_tool("AnyDeskService.exe", ""), None);
+        assert_eq!(match_active_remote_tool("RustDesk_svc.exe", ""), None);
+        assert_eq!(match_active_remote_tool("AnyDeskUpdater.exe", ""), None);
+        assert_eq!(
+            match_active_remote_tool("UltraViewer_Installer.exe", ""),
+            None
+        );
         assert_eq!(
             match_active_remote_tool("UltraViewer_Desktop.exe", "UltraViewer"),
             Some("UltraViewer")
@@ -587,6 +744,10 @@ mod tests {
         assert_eq!(
             match_active_remote_tool("AnyDesk.exe", "AnyDesk"),
             Some("AnyDesk")
+        );
+        assert_eq!(
+            match_active_remote_tool("rustdesk.exe", ""),
+            Some("RustDesk")
         );
     }
 }

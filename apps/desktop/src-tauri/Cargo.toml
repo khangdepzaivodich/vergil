@@ -14,17 +14,30 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+arboard = "3"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+lopdf = "0.34"
+notify = "7"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 shared-contract = { path = "../../../crates/shared-contract" }
 sysinfo = "0.33"
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 x-win = "5"
+xcap = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 uiautomation = "0.25"

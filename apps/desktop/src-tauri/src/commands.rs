@@ -1,3 +1,4 @@
+use crate::local_store::LocalStore;
 use shared_contract::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, FeedbackRequest,
     FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus,
@@ -13,12 +14,22 @@ use uuid::Uuid;
 const MAX_ACTIVITY_HISTORY: usize = 50;
 const CONTINUE_ANYWAY_TTL: Duration = Duration::from_secs(15 * 60);
 
+#[derive(Debug, Clone)]
+pub struct PendingAlert {
+    pub report: ScanReport,
+    pub target_hwnd: Option<isize>,
+    pub host: Option<String>,
+}
+
 pub struct DesktopRuntimeState {
     client_id: Uuid,
     status: Mutex<ProtectionStatus>,
     active_browser: Mutex<Option<ActiveBrowserSnapshot>>,
     recent_activity: Mutex<VecDeque<BrowserActivityEvent>>,
     temp_allowed_hosts: Mutex<HashMap<String, Instant>>,
+    blocked_hosts: Mutex<HashMap<String, ScanReport>>,
+    pending_alert: Mutex<Option<PendingAlert>>,
+    local_store: Option<Arc<LocalStore>>,
     backend_base_url: String,
     http: reqwest::Client,
 }
@@ -36,6 +47,8 @@ impl Default for DesktopRuntimeState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
+        let local_store = LocalStore::open_default().ok().map(Arc::new);
+
         Self {
             client_id: Uuid::new_v4(),
             status: Mutex::new(ProtectionStatus {
@@ -46,6 +59,9 @@ impl Default for DesktopRuntimeState {
             active_browser: Mutex::new(None),
             recent_activity: Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_HISTORY)),
             temp_allowed_hosts: Mutex::new(HashMap::new()),
+            blocked_hosts: Mutex::new(HashMap::new()),
+            pending_alert: Mutex::new(None),
+            local_store,
             backend_base_url,
             http,
         }
@@ -56,6 +72,17 @@ impl DesktopRuntimeState {
     #[must_use]
     pub fn client_id(&self) -> Uuid {
         self.client_id
+    }
+
+    #[must_use]
+    pub fn local_store(&self) -> Option<&Arc<LocalStore>> {
+        self.local_store.as_ref()
+    }
+
+    pub fn record_local_scan(&self, report: &ScanReport) {
+        if let Some(store) = &self.local_store {
+            let _ = store.save_scan_report(report);
+        }
     }
 
     #[must_use]
@@ -71,6 +98,21 @@ impl DesktopRuntimeState {
     #[must_use]
     pub fn is_protection_enabled(&self) -> bool {
         self.status.lock().map(|g| g.is_enabled).unwrap_or(false)
+    }
+
+    pub fn toggle_protection_enabled(&self) -> Result<ProtectionStatus, String> {
+        let mut guard = self
+            .status
+            .lock()
+            .map_err(|_| "Desktop state lock poisoned".to_owned())?;
+        guard.is_enabled = !guard.is_enabled;
+        Ok(*guard)
+    }
+
+    pub fn set_backend_connected(&self, connected: bool) {
+        if let Ok(mut guard) = self.status.lock() {
+            guard.backend_connected = connected;
+        }
     }
 
     #[must_use]
@@ -96,6 +138,41 @@ impl DesktopRuntimeState {
         }
     }
 
+    pub fn set_pending_alert(&self, alert: Option<PendingAlert>) {
+        if let Ok(mut guard) = self.pending_alert.lock() {
+            *guard = alert;
+        }
+    }
+
+    #[must_use]
+    pub fn pending_alert_report(&self) -> Option<ScanReport> {
+        let Ok(guard) = self.pending_alert.lock() else {
+            return None;
+        };
+        guard.as_ref().map(|a| a.report.clone())
+    }
+
+    #[must_use]
+    pub fn blocked_report_for_host(&self, host: &str) -> Option<ScanReport> {
+        if self.is_host_temporarily_allowed(host) {
+            return None;
+        }
+        let Ok(guard) = self.blocked_hosts.lock() else {
+            return None;
+        };
+        guard.get(&host.to_ascii_lowercase()).cloned()
+    }
+
+    pub fn block_host(&self, host: &str, report: ScanReport) {
+        let normalized = host.to_ascii_lowercase();
+        if let Ok(mut blocked) = self.blocked_hosts.lock() {
+            blocked.insert(normalized.clone(), report);
+        }
+        if let Ok(mut allowed) = self.temp_allowed_hosts.lock() {
+            allowed.remove(&normalized);
+        }
+    }
+
     #[must_use]
     pub fn is_host_temporarily_allowed(&self, host: &str) -> bool {
         let Ok(guard) = self.temp_allowed_hosts.lock() else {
@@ -106,20 +183,83 @@ impl DesktopRuntimeState {
             .is_some_and(|ts| ts.elapsed() < CONTINUE_ANYWAY_TTL)
     }
 
+    fn allow_host(&self, host: &str) {
+        let normalized = host.to_ascii_lowercase();
+        if let Ok(mut map) = self.temp_allowed_hosts.lock() {
+            map.insert(normalized.clone(), Instant::now());
+        }
+        if let Ok(mut blocked) = self.blocked_hosts.lock() {
+            blocked.remove(&normalized);
+        }
+    }
+
     pub fn allow_host_for_scan(&self, scan_id: &str) {
-        let host = self.recent_activity.lock().ok().and_then(|list| {
-            list.iter()
-                .find(|e| {
-                    e.scan_report
-                        .as_ref()
-                        .is_some_and(|r| r.scan_id.to_string() == scan_id)
-                })
-                .map(|e| e.host.clone())
+        let host_from_pending = self.pending_alert.lock().ok().and_then(|opt| {
+            opt.as_ref().and_then(|a| {
+                if a.report.scan_id.to_string() == scan_id {
+                    a.host.clone()
+                } else {
+                    None
+                }
+            })
+        });
+        let host = host_from_pending.or_else(|| {
+            self.recent_activity.lock().ok().and_then(|list| {
+                list.iter()
+                    .find(|e| {
+                        e.scan_report
+                            .as_ref()
+                            .is_some_and(|r| r.scan_id.to_string() == scan_id)
+                    })
+                    .map(|e| e.host.clone())
+            })
         });
         if let Some(h) = host {
-            if let Ok(mut map) = self.temp_allowed_hosts.lock() {
-                map.insert(h.to_ascii_lowercase(), Instant::now());
+            self.allow_host(&h);
+        }
+    }
+
+    pub fn resolve_alert_state(&self, scan_id: &str, action: AlertUserAction) -> Option<isize> {
+        let pending = self
+            .pending_alert
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+
+        let matching_pending = pending.filter(|p| p.report.scan_id.to_string() == scan_id);
+
+        match action {
+            AlertUserAction::CloseAndBlock => {
+                let target_hwnd = matching_pending.as_ref().and_then(|p| p.target_hwnd);
+                let host_and_report = matching_pending
+                    .and_then(|p| p.host.map(|h| (h, p.report)))
+                    .or_else(|| {
+                        self.recent_activity.lock().ok().and_then(|list| {
+                            list.iter().find_map(|e| {
+                                e.scan_report.as_ref().and_then(|r| {
+                                    if r.scan_id.to_string() == scan_id {
+                                        Some((e.host.clone(), r.clone()))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                        })
+                    });
+                if let Some((host, report)) = host_and_report {
+                    self.block_host(&host, report);
+                }
+                target_hwnd
             }
+            AlertUserAction::ContinueAnyway => {
+                if let Some(host) = matching_pending.and_then(|p| p.host) {
+                    self.allow_host(&host);
+                } else {
+                    self.allow_host_for_scan(scan_id);
+                }
+                None
+            }
+            AlertUserAction::Dismiss => None,
         }
     }
 }
@@ -150,6 +290,7 @@ pub fn set_protection_enabled(
         *guard
     };
     let _ = app.emit("vergil://protection-changed", &updated);
+    crate::tray::sync_tray_status(&app, updated.is_enabled);
     Ok(updated)
 }
 
@@ -214,24 +355,41 @@ pub async fn trigger_manual_scan(
         .map_err(|e| format!("Failed to reach backend: {e}"))?;
 
     if !resp.status().is_success() {
+        state.set_backend_connected(false);
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
         return Err(format!("Backend returned HTTP {status}: {detail}"));
     }
 
-    resp.json::<ScanReport>()
+    state.set_backend_connected(true);
+    let report = resp
+        .json::<ScanReport>()
         .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))
+        .map_err(|e| format!("Failed to decode ScanReport: {e}"))?;
+    state.record_local_scan(&report);
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn get_pending_alert(
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<Option<ScanReport>, String> {
+    Ok(state.pending_alert_report())
 }
 
 #[tauri::command]
 pub fn resolve_alert(
     scan_id: String,
     action: AlertUserAction,
+    app: AppHandle,
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<(), String> {
-    if action == AlertUserAction::ContinueAnyway {
-        state.allow_host_for_scan(&scan_id);
+    let target_hwnd = state.resolve_alert_state(&scan_id, action);
+    crate::window_manager::close_alert_windows(&app);
+    if action == AlertUserAction::CloseAndBlock {
+        std::thread::spawn(move || {
+            let _ = crate::window_manager::close_browser_tab_safely(target_hwnd);
+        });
     }
     Ok(())
 }
@@ -245,26 +403,58 @@ pub async fn list_local_history(
         .validate()
         .map_err(|violations| format!("Invalid history query: {violations:?}"))?;
 
-    let url = format!(
-        "{}/api/v1/scans?page={page}&pageSize={page_size}",
-        state.backend_base_url
-    );
-    let resp = state
+    let url = format!("{}/api/v1/scans", state.backend_base_url);
+    let mut req = state
         .http
         .get(&url)
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
-        .send()
-        .await
-        .map_err(|e| format!("Failed to load history: {e}"))?;
+        .query(&[
+            ("page", page.to_string()),
+            ("pageSize", page_size.to_string()),
+        ]);
 
-    if !resp.status().is_success() {
-        return Err(format!("Backend returned HTTP {}", resp.status().as_u16()));
+    if let Some(channel) = query.channel {
+        if let Ok(serde_json::Value::String(ch)) = serde_json::to_value(channel) {
+            req = req.query(&[("channel", ch)]);
+        }
+    }
+    if let Some(risk_level) = query.risk_level {
+        if let Ok(serde_json::Value::String(rl)) = serde_json::to_value(risk_level) {
+            req = req.query(&[("riskLevel", rl)]);
+        }
     }
 
-    resp.json::<PaginatedResult<ScanReport>>()
-        .await
-        .map_err(|e| format!("Failed to decode history: {e}"))
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            state.set_backend_connected(true);
+            if let Ok(parsed) = resp.json::<PaginatedResult<ScanReport>>().await {
+                return Ok(parsed);
+            }
+            if let Some(store) = state.local_store() {
+                return store.list_scans(&query);
+            }
+            Err("Failed to decode history".to_owned())
+        }
+        Ok(resp) => {
+            state.set_backend_connected(false);
+            if let Some(store) = state.local_store() {
+                if let Ok(local_page) = store.list_scans(&query) {
+                    return Ok(local_page);
+                }
+            }
+            Err(format!("Backend returned HTTP {}", resp.status().as_u16()))
+        }
+        Err(err) => {
+            state.set_backend_connected(false);
+            if let Some(store) = state.local_store() {
+                if let Ok(local_page) = store.list_scans(&query) {
+                    return Ok(local_page);
+                }
+            }
+            Err(format!("Failed to load history: {err}"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -302,6 +492,121 @@ pub async fn submit_feedback(
 }
 
 #[tauri::command]
-pub fn get_monthly_stats() -> Result<MonthlyStats, String> {
-    Err("Monthly statistics are not yet implemented (desktop-watcher US-27)".to_owned())
+pub fn get_monthly_stats(
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<MonthlyStats, String> {
+    let store = state
+        .local_store()
+        .ok_or_else(|| "Local SQLite store is unavailable".to_owned())?;
+    let month = chrono::Utc::now().format("%Y-%m").to_string();
+    store.get_monthly_stats(&month)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopRuntimeState, PendingAlert};
+    use chrono::Utc;
+    use shared_contract::{
+        AlertUserAction, RecommendedAction, RiskLevel, ScanChannel, ScanReport, SCHEMA_VERSION,
+    };
+    use uuid::Uuid;
+
+    fn sample_report(scan_id: Uuid) -> ScanReport {
+        ScanReport {
+            schema_version: SCHEMA_VERSION.to_owned(),
+            scan_id,
+            created_at: Utc::now(),
+            channel: ScanChannel::WebUrl,
+            target_preview: "https://momo-vn.com/qua".to_owned(),
+            risk_level: RiskLevel::Critical,
+            risk_score: 95,
+            recommended_action: RecommendedAction::OverlayBlock,
+            headline_vi: "Cảnh báo trang giả mạo MoMo".to_owned(),
+            explanation_vi: "Tên miền giả mạo thương hiệu ví điện tử.".to_owned(),
+            reasons_vi: vec!["Giả mạo tên miền momo.vn".to_owned()],
+            verify_questions: Vec::new(),
+            shareable_summary_vi: "Cảnh báo momo-vn.com".to_owned(),
+            agent_findings: Vec::new(),
+            total_latency_ms: 120,
+        }
+    }
+
+    #[test]
+    fn toggle_protection_flips_enabled_flag() {
+        let state = DesktopRuntimeState::default();
+        assert!(state.is_protection_enabled());
+
+        let off = state
+            .toggle_protection_enabled()
+            .expect("toggle off should succeed");
+        assert!(!off.is_enabled);
+        assert!(!state.is_protection_enabled());
+
+        let on = state
+            .toggle_protection_enabled()
+            .expect("toggle on should succeed");
+        assert!(on.is_enabled);
+        assert!(state.is_protection_enabled());
+    }
+
+    #[test]
+    fn resolve_alert_close_and_block_caches_report_and_returns_target_hwnd() {
+        let state = DesktopRuntimeState::default();
+        let scan_id = Uuid::new_v4();
+        let report = sample_report(scan_id);
+
+        state.set_pending_alert(Some(PendingAlert {
+            report: report.clone(),
+            target_hwnd: Some(4242),
+            host: Some("MoMo-VN.com".to_owned()),
+        }));
+
+        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
+        assert_eq!(hwnd, Some(4242));
+        assert!(state.pending_alert_report().is_none());
+
+        let blocked = state.blocked_report_for_host("momo-vn.com");
+        assert_eq!(blocked.map(|r| r.scan_id), Some(scan_id));
+    }
+
+    #[test]
+    fn resolve_alert_continue_anyway_allows_host_and_clears_block() {
+        let state = DesktopRuntimeState::default();
+        let scan_id = Uuid::new_v4();
+        let report = sample_report(scan_id);
+
+        state.block_host("momo-vn.com", report.clone());
+        assert!(state.blocked_report_for_host("momo-vn.com").is_some());
+
+        state.set_pending_alert(Some(PendingAlert {
+            report,
+            target_hwnd: Some(4242),
+            host: Some("momo-vn.com".to_owned()),
+        }));
+
+        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::ContinueAnyway);
+        assert_eq!(hwnd, None);
+        assert!(state.pending_alert_report().is_none());
+        assert!(state.is_host_temporarily_allowed("momo-vn.com"));
+        assert!(state.blocked_report_for_host("momo-vn.com").is_none());
+    }
+
+    #[test]
+    fn resolve_alert_dismiss_clears_pending_alert_without_blocking() {
+        let state = DesktopRuntimeState::default();
+        let scan_id = Uuid::new_v4();
+        let report = sample_report(scan_id);
+
+        state.set_pending_alert(Some(PendingAlert {
+            report,
+            target_hwnd: Some(777),
+            host: Some("example.org".to_owned()),
+        }));
+
+        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::Dismiss);
+        assert_eq!(hwnd, None);
+        assert!(state.pending_alert_report().is_none());
+        assert!(state.blocked_report_for_host("example.org").is_none());
+        assert!(!state.is_host_temporarily_allowed("example.org"));
+    }
 }
