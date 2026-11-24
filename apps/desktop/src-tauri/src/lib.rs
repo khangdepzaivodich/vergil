@@ -11,7 +11,7 @@ pub mod window_manager;
 use browser_watcher::spawn_browser_watcher;
 use commands::{
     get_active_browser, get_monthly_stats, get_pending_alert, get_protection_status,
-    get_recent_activity, list_local_history, resolve_alert, set_protection_enabled,
+    get_recent_activity, list_local_history, resolve_alert, set_protection_enabled, show_main_window,
     set_protection_mode, submit_feedback, trigger_manual_scan, DesktopRuntimeState,
 };
 use snip_capture::{cancel_snip_capture, complete_snip_capture, start_manual_snip, SnipState};
@@ -211,6 +211,7 @@ pub fn run() {
             get_pending_alert,
             trigger_manual_scan,
             resolve_alert,
+            show_main_window,
             list_local_history,
             submit_feedback,
             get_monthly_stats,

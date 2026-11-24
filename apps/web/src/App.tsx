@@ -8,8 +8,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { Sidebar, type NavTab } from "./components/Sidebar.js";
 import { HistoryView } from "./views/HistoryView.js";
 import { MonitorView } from "./views/MonitorView.js";
+import { OverlayView } from "./views/OverlayView.js";
 import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
 import { SettingsView } from "./views/SettingsView.js";
+import { ToastView } from "./views/ToastView.js";
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8080";
@@ -22,6 +24,25 @@ const PAGE_TITLES: Record<NavTab, string> = {
 };
 
 export function App() {
+  const [hashRoute, setHashRoute] = useState<string>(() => window.location.hash);
+
+  useEffect(() => {
+    const onHashChange = () => setHashRoute(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  if (hashRoute.startsWith("#/overlay")) {
+    return <OverlayView />;
+  }
+  if (hashRoute.startsWith("#/toast")) {
+    return <ToastView />;
+  }
+
+  return <MainShell />;
+}
+
+function MainShell() {
   const inDesktop = isTauriRuntime();
   const client = useMemo(
     () =>

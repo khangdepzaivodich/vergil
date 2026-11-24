@@ -47,20 +47,14 @@ const AGENT_ROWS: ReadonlyArray<{ kind: AgentKind; label: string }> = [
 ];
 
 function authBadge(
-  isActive: boolean,
+  _isActive: boolean,
   status: CliAuthStatus,
 ): { text: string; className: string } {
-  if (isActive) {
-    return {
-      text: "Đang dùng",
-      className: "border-emerald-200 bg-emerald-50 text-emerald-700 font-medium",
-    };
-  }
   switch (status) {
     case "AUTHENTICATED":
       return {
         text: "Sẵn sàng",
-        className: "border-emerald-200/80 bg-emerald-50/70 text-emerald-700",
+        className: "border-emerald-200 bg-emerald-50 text-emerald-700 font-medium",
       };
     case "NEEDS_LOGIN":
       return {
@@ -476,7 +470,18 @@ export function ProviderSettingsView({ client }: Props) {
     <form onSubmit={handleSave} className="space-y-6">
       <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-[13px] font-semibold text-zinc-900">Provider phân tích</h2>
+          <div>
+            <h2 className="text-[13px] font-semibold text-zinc-900">Provider phân tích</h2>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Đang sử dụng:{" "}
+              <span className="font-medium text-zinc-800">
+                {defaultProvider === "OPENAI_COMPATIBLE"
+                  ? "OpenAI-Compatible API"
+                  : CLI_PROVIDERS.find((p) => p.value === defaultProvider)?.label ??
+                    defaultProvider}
+              </span>
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => void loadSettings({ refresh: true })}
@@ -508,11 +513,7 @@ export function ProviderSettingsView({ client }: Props) {
             return (
               <div
                 key={value}
-                className={`rounded-lg border px-4 py-3 transition-colors ${
-                  isActive
-                    ? "border-zinc-900 bg-zinc-50/70"
-                    : "border-zinc-200 bg-white"
-                }`}
+                className="rounded-lg border border-zinc-200 bg-white px-4 py-3 transition-colors"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1">
@@ -611,9 +612,7 @@ export function ProviderSettingsView({ client }: Props) {
           })}
 
           <div
-            className={`rounded-lg border px-4 py-3 transition-colors ${
-              openAiActive ? "border-zinc-900 bg-zinc-50/70" : "border-zinc-200 bg-white"
-            }`}
+            className="rounded-lg border border-zinc-200 bg-white px-4 py-3 transition-colors"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-1">
@@ -622,11 +621,6 @@ export function ProviderSettingsView({ client }: Props) {
                   <span className="text-[13px] font-medium text-zinc-900">
                     OpenAI-Compatible API
                   </span>
-                  {openAiActive && (
-                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                      Đang dùng
-                    </span>
-                  )}
                   {settings?.openaiCompat.hasApiKey && (
                     <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600">
                       {settings.openaiCompat.apiKeyHint ?? "đã lưu"}
@@ -766,7 +760,7 @@ export function ProviderSettingsView({ client }: Props) {
                     : "border-zinc-200 bg-zinc-50 text-zinc-500"
                 }`}
               >
-                {settings?.layaTriage.modelReady ? "đã tải trên máy" : "tự tải lần đầu"}
+                {settings?.layaTriage.modelReady ? "Đã tải trên máy" : "Tự tải lần đầu"}
               </span>
             )}
           </div>

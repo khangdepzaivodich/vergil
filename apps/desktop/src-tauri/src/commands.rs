@@ -395,6 +395,15 @@ pub fn resolve_alert(
 }
 
 #[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    if let Some(win) = tauri::Manager::get_webview_window(&app, "main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
 pub async fn list_local_history(
     query: ScanHistoryQuery,
     state: State<'_, Arc<DesktopRuntimeState>>,

@@ -29,7 +29,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 ### Phase 1: System Tray & Always-on-top Alert Intervention (`US-04`, `US-05`, `US-13`, `US-15`)
 - [x] Task 1: Add System Tray icon, menu, and close-to-tray behavior (`US-13`)
 - [x] Task 2: Add dedicated Always-on-top Overlay & non-focus-stealing Toast Tauri windows (`US-04`, `US-15`)
-- [ ] Task 3: Build `/overlay` and `/toast` React views wired to `resolve_alert` (`US-02`, `US-03`, `US-05`) *(chờ Chương — `apps/web`)*
+- [x] Task 3: Build `/overlay` and `/toast` React views wired to `resolve_alert` (`US-02`, `US-03`, `US-05`)
 
 ### Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
