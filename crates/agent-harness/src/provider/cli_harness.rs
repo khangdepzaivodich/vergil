@@ -346,9 +346,9 @@ fn validate_allowed_binary(binary: &str, allowed_basenames: &[&str]) -> Result<(
     if binary.is_empty() || binary.contains(['\0', '\n', '\r', '|', ';', '&', '`', '$', '>', '<']) {
         return Err(HarnessError::DisallowedCliBinary(binary.to_owned()));
     }
-    let stem = Path::new(binary)
-        .file_name()
-        .and_then(|n| n.to_str())
+    let stem = binary
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or("")
         .to_ascii_lowercase();
 

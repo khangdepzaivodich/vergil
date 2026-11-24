@@ -16,6 +16,7 @@ fn cli_harness_rejects_non_allowlisted_or_shell_binaries() {
         "bash",
         "/bin/sh",
         "cmd.exe",
+        r"C:\Windows\System32\cmd.exe",
         "powershell",
         "claude;rm -rf /",
         "agy|whoami",
