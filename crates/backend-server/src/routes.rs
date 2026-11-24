@@ -5,7 +5,7 @@ use crate::middleware::{
 };
 use crate::state::AppState;
 use agent_harness::HarnessError;
-use axum::extract::{DefaultBodyLimit, Extension, Path, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -13,9 +13,11 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use feedback_intel::IntelError;
+use serde::Deserialize;
 use shared_contract::{
-    ApiErrorCode, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation, HealthResponse,
-    LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
+    ApiErrorCode, CliLoginRequest, CliLoginResponse, ConnectCliProviderRequest,
+    ConnectCliProviderResponse, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation,
+    HealthResponse, LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
     ScanHistoryQuery, ScanReport, ScanRequest, TestLayaResponse, TestProviderRequest,
     TestProviderResponse, ThreatEntry, ThreatSyncQuery, TriageRequest, TriageResponse,
     UpdateProviderSettingsRequest, SCHEMA_VERSION,
@@ -30,7 +32,8 @@ pub const HEADER_IDEMPOTENCY_KEY: &str = "idempotency-key";
 pub fn build_router(state: AppState) -> Router {
     let cors = build_cors_layer(&state.config.cors_allowed_origins);
     let max_body_bytes = state.config.max_body_bytes;
-    let timeout_secs = state.config.request_timeout_secs;
+    let request_timeout = Duration::from_secs(state.config.request_timeout_secs)
+        .max(state.providers.max_pipeline_budget() + Duration::from_secs(8));
 
     Router::new()
         .route("/api/v1/health/live", get(health_live))
@@ -48,11 +51,13 @@ pub fn build_router(state: AppState) -> Router {
             get(get_provider_settings).put(update_provider_settings),
         )
         .route("/api/v1/providers/test", post(test_provider_connection))
+        .route("/api/v1/providers/cli/connect", post(connect_cli_provider))
+        .route("/api/v1/providers/cli/login", post(start_cli_login))
         .fallback(not_found_handler)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::GATEWAY_TIMEOUT,
-            Duration::from_secs(timeout_secs),
+            request_timeout,
         ))
         .layer(from_fn_with_state(state.clone(), rate_limit_middleware))
         .layer(from_fn_with_state(state.clone(), api_key_auth_middleware))
@@ -266,8 +271,21 @@ async fn list_threats(
     Ok(Json(page_data))
 }
 
-async fn get_provider_settings(State(state): State<AppState>) -> Json<ProviderSettingsResponse> {
-    Json(state.providers.snapshot())
+#[derive(Debug, Default, Deserialize)]
+struct ProviderQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn get_provider_settings(
+    State(state): State<AppState>,
+    Query(query): Query<ProviderQuery>,
+) -> Json<ProviderSettingsResponse> {
+    if query.refresh {
+        Json(state.providers.snapshot_async(true).await)
+    } else {
+        Json(state.providers.snapshot())
+    }
 }
 
 async fn update_provider_settings(
@@ -315,6 +333,44 @@ async fn test_provider_connection(
     }
     let result = state.providers.test_connection(payload.provider).await;
     Ok(Json(result))
+}
+
+async fn connect_cli_provider(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<ConnectCliProviderRequest>,
+) -> Result<Json<ConnectCliProviderResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+    Ok(Json(state.providers.connect_cli(&payload).await))
+}
+
+async fn start_cli_login(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<CliLoginRequest>,
+) -> Result<Json<CliLoginResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+    Ok(Json(state.providers.start_cli_login(&payload).await))
 }
 
 async fn triage_url(

@@ -370,6 +370,7 @@ async fn call_backend_triage(
     let resp = state
         .http()
         .post(&url)
+        .timeout(Duration::from_secs(8))
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
         .json(req)
@@ -395,6 +396,7 @@ async fn call_backend_scan(
     let resp = state
         .http()
         .post(&url)
+        .timeout(Duration::from_secs(48))
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
         .json(req)
@@ -421,17 +423,58 @@ fn bring_main_window_to_front(app: &AppHandle) {
 }
 
 fn detect_active_remote_tools(sys: &mut System) -> Vec<String> {
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    // Prefer open desktop windows so idle Windows background daemons
+    // (TeamViewer_Service, UltraViewer_Service, AnyDesk Session 0 service)
+    // do not produce false positives when the user is not actively sharing their screen.
     let mut found = Vec::new();
+    if let Ok(windows) = x_win::get_open_windows() {
+        for win in windows {
+            if win.id == 0 || win.title.trim().is_empty() {
+                continue;
+            }
+            if let Some(label) = match_active_remote_tool(&win.info.exec_name, &win.info.name) {
+                if !found.iter().any(|existing| existing == label) {
+                    found.push(label.to_owned());
+                }
+            }
+        }
+        return found;
+    }
+
+    // Fallback if window enumeration is unavailable: inspect processes while excluding services.
+    sys.refresh_processes(ProcessesToUpdate::All, true);
     for proc in sys.processes().values() {
-        let name = proc.name().to_string_lossy().to_ascii_lowercase();
-        for &(needle, label) in REMOTE_ACCESS_TOOLS {
-            if name.contains(needle) && !found.iter().any(|existing| existing == label) {
+        let name = proc.name().to_string_lossy();
+        if let Some(label) = match_active_remote_tool(&name, "") {
+            if !found.iter().any(|existing| existing == label) {
                 found.push(label.to_owned());
             }
         }
     }
     found
+}
+
+#[must_use]
+pub fn match_active_remote_tool(exec_name: &str, app_name: &str) -> Option<&'static str> {
+    let exec = exec_name
+        .trim()
+        .trim_end_matches(".exe")
+        .to_ascii_lowercase();
+    let app = app_name.trim().to_ascii_lowercase();
+    if exec.contains("service")
+        || exec.ends_with("svc")
+        || exec.contains("daemon")
+        || exec.contains("updater")
+        || exec.contains("crash")
+    {
+        return None;
+    }
+    for &(needle, label) in REMOTE_ACCESS_TOOLS {
+        if exec.contains(needle) || app.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
 }
 
 #[must_use]
@@ -479,7 +522,7 @@ pub fn normalize_browser_url(raw: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{match_browser_name, normalize_browser_url};
+    use super::{match_active_remote_tool, match_browser_name, normalize_browser_url};
 
     #[test]
     fn normalizes_omnibox_urls_and_skips_search_queries() {
@@ -524,5 +567,26 @@ mod tests {
             Some("Cốc Cốc")
         );
         assert_eq!(match_browser_name("notepad.exe", "Notepad"), None);
+    }
+
+    #[test]
+    fn ignores_idle_remote_access_background_services() {
+        assert_eq!(match_active_remote_tool("TeamViewer_Service.exe", ""), None);
+        assert_eq!(
+            match_active_remote_tool("UltraViewer_Service.exe", ""),
+            None
+        );
+        assert_eq!(
+            match_active_remote_tool("UltraViewer_Desktop.exe", "UltraViewer"),
+            Some("UltraViewer")
+        );
+        assert_eq!(
+            match_active_remote_tool("TeamViewer.exe", "TeamViewer"),
+            Some("TeamViewer")
+        );
+        assert_eq!(
+            match_active_remote_tool("AnyDesk.exe", "AnyDesk"),
+            Some("AnyDesk")
+        );
     }
 }

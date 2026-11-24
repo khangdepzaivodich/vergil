@@ -39,8 +39,10 @@ export function App() {
     () => localStorage.getItem("vergil:darkMode") === "true",
   );
   const [uiOpacity, setUiOpacity] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("vergil:uiOpacity"));
-    return Number.isFinite(saved) && saved >= 0 && saved <= 100 ? saved : 100;
+    const raw = localStorage.getItem("vergil:uiOpacity");
+    if (raw === null || raw.trim() === "") return 100;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved >= 50 && saved <= 100 ? saved : 100;
   });
   const [closeToTray, setCloseToTray] = useState<boolean>(
     () => localStorage.getItem("vergil:closeToTray") !== "false",
@@ -62,10 +64,11 @@ export function App() {
   }, [darkMode, inDesktop]);
 
   useEffect(() => {
-    localStorage.setItem("vergil:uiOpacity", String(uiOpacity));
+    const clamped = Math.min(100, Math.max(50, uiOpacity));
+    localStorage.setItem("vergil:uiOpacity", String(clamped));
     document.documentElement.style.setProperty(
       "--bg-alpha",
-      String(uiOpacity / 100),
+      String(clamped / 100),
     );
   }, [uiOpacity]);
 
@@ -114,7 +117,9 @@ export function App() {
                 darkMode={darkMode}
                 onToggleDarkMode={setDarkMode}
                 uiOpacity={uiOpacity}
-                onChangeUiOpacity={setUiOpacity}
+                onChangeUiOpacity={(val) =>
+                  setUiOpacity(Math.min(100, Math.max(50, Math.round(val))))
+                }
                 closeToTray={closeToTray}
                 onToggleCloseToTray={setCloseToTray}
               />

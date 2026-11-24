@@ -32,7 +32,7 @@ impl Default for DesktopRuntimeState {
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
 
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(50))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 

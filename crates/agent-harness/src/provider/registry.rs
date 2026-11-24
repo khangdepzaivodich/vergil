@@ -65,17 +65,20 @@ fn get_or_build(
             cfg.circuit_failure_threshold,
             cfg.circuit_cooldown,
         )?),
-        ProviderKind::CliClaude => Arc::new(CliHarnessProvider::new(
+        ProviderKind::CliClaude => Arc::new(CliHarnessProvider::with_model(
             CliHarnessKind::Claude,
             &cfg.cli_harness.claude_bin,
+            cfg.cli_harness.claude_model.clone(),
         )?),
-        ProviderKind::CliCodex => Arc::new(CliHarnessProvider::new(
+        ProviderKind::CliCodex => Arc::new(CliHarnessProvider::with_model(
             CliHarnessKind::Codex,
             &cfg.cli_harness.codex_bin,
+            cfg.cli_harness.codex_model.clone(),
         )?),
-        ProviderKind::CliAntigravity => Arc::new(CliHarnessProvider::new(
+        ProviderKind::CliAntigravity => Arc::new(CliHarnessProvider::with_model(
             CliHarnessKind::Antigravity,
             &cfg.cli_harness.antigravity_bin,
+            cfg.cli_harness.antigravity_model.clone(),
         )?),
     };
 

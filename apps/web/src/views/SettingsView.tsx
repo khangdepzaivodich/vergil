@@ -48,6 +48,9 @@ export function SettingsView({
     onToggleCloseToTray(updater(closeToTray));
   };
 
+  const clampedOpacity = Math.min(100, Math.max(50, uiOpacity));
+  const sliderFillPercent = ((clampedOpacity - 50) / 50) * 100;
+
   return (
     <div className="space-y-6">
       {/* Category: Giao diện */}
@@ -105,18 +108,18 @@ export function SettingsView({
               </p>
             </div>
             <div className="flex w-72 max-w-[50%] items-center gap-3">
-              <span className="w-9 text-right font-mono text-xs font-medium text-zinc-700 tabular-nums dark:text-zinc-300">
-                {uiOpacity}
+              <span className="w-11 text-right font-mono text-xs font-medium text-zinc-700 tabular-nums dark:text-zinc-300">
+                {clampedOpacity}%
               </span>
               <input
                 id="ui-opacity-range"
                 type="range"
-                min={0}
+                min={50}
                 max={100}
                 step={1}
-                value={uiOpacity}
+                value={clampedOpacity}
                 style={{
-                  background: `linear-gradient(to right, var(--win-accent, #a855f7) 0%, var(--win-accent, #a855f7) ${uiOpacity}%, var(--slider-track-bg, #ffffff) ${uiOpacity}%, var(--slider-track-bg, #ffffff) 100%)`,
+                  background: `linear-gradient(to right, var(--win-accent, #a855f7) 0%, var(--win-accent, #a855f7) ${sliderFillPercent}%, var(--slider-track-bg, #ffffff) ${sliderFillPercent}%, var(--slider-track-bg, #ffffff) 100%)`,
                 }}
                 onChange={(e) => onChangeUiOpacity(Number(e.target.value))}
                 className="win-slider w-full cursor-pointer"
