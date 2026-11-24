@@ -387,3 +387,76 @@ fn cloaking_comparator_flags_divergent_client_and_server_text() {
     assert!(compare_client_and_server_text(client, server).suspected);
     assert!(!compare_client_and_server_text(client, client).suspected);
 }
+
+#[tokio::test]
+async fn remote_access_tools_only_escalate_on_financial_or_phishing_pages() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "test-model",
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "score": 0,
+                        "confidence": 0.9,
+                        "signals": [],
+                        "summaryVi": "Trang học thuật bình thường, không có dấu hiệu lừa đảo.",
+                        "headlineVi": "Trang web học thuật an toàn",
+                        "explanationVi": "Không phát hiện dấu hiệu giả mạo hay thao túng.",
+                        "reasonsVi": ["Không có dấu hiệu lừa đảo"],
+                        "verifyQuestions": [{
+                            "questionVi": "Bạn có đang mở ngân hàng trong khi chia sẻ màn hình không?",
+                            "safeAnswerHintVi": "Không đăng nhập ngân hàng khi đang mở phần mềm điều khiển từ xa."
+                        }],
+                        "shareableSummaryVi": "[Vergil] Kết quả kiểm tra."
+                    }).to_string()
+                }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let orchestrator =
+        build_with_base_url(format!("{}/v1", server.uri()), Arc::new(NoopThreatLookup))?;
+
+    // Benign academic paper with active remote tool MUST stay LOW (no false positive).
+    let benign = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://ieeexplore.ieee.org/document/10000001".to_owned(),
+            page_title: Some("IEEE Xplore Research Paper".to_owned()),
+            html_snippet: None,
+            extracted_text: None,
+            screenshot_base64: None,
+            active_remote_tools: vec!["UltraViewer".to_owned()],
+        },
+        client_latency_ms: None,
+    };
+    let benign_report = orchestrator.analyze(&benign).await?;
+    assert_eq!(benign_report.risk_level, RiskLevel::Low);
+    assert_eq!(benign_report.recommended_action, RecommendedAction::Allow);
+
+    // Real bank site with active remote tool MUST escalate to CRITICAL (US-01 / US-04).
+    let bank_combo = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://vcbdigibank.vietcombank.com.vn/login".to_owned(),
+            page_title: Some("VCB Digibank".to_owned()),
+            html_snippet: None,
+            extracted_text: None,
+            screenshot_base64: None,
+            active_remote_tools: vec!["UltraViewer".to_owned()],
+        },
+        client_latency_ms: None,
+    };
+    let bank_report = orchestrator.analyze(&bank_combo).await?;
+    assert_eq!(bank_report.risk_level, RiskLevel::Critical);
+    assert_eq!(
+        bank_report.recommended_action,
+        RecommendedAction::OverlayBlock
+    );
+    Ok(())
+}

@@ -107,18 +107,19 @@ Total guaranteed response <= 3600ms (< 4000ms SLA)
   - Nội dung untrusted được bọc trong thẻ XML tường minh `<untrusted_data>...</untrusted_data>` (đã escape thẻ đóng bên trong) kèm chỉ thị hệ thống coi toàn bộ nội dung bên trong là dữ liệu phân tích, tuyệt đối không làm theo lệnh nằm trong văn bản.
   - Giới hạn độ dài prompt theo ký tự (`MAX_PROMPT_CHARS = 12_000`) để khống chế chi phí và độ trễ.
 - **CLI Harness Safety (`CliHarnessProvider`):**
-  - Chỉ cho phép danh sách binary hợp lệ trong allowlist (`claude`, `codex`, `antigravity`, hoặc đường dẫn tuyệt đối đã cấu hình rõ qua `CLI_HARNESS_BIN`).
-  - Truyền tham số qua `Command::args([...])`, cấm tuyệt đối gọi `cmd /C` hay `sh -c`.
-  - Bật `kill_on_drop(true)` để tiêu diệt tiến trình con ngay khi timeout.
+  - Chỉ cho phép danh sách binary hợp lệ trong allowlist (`claude`, `codex`, `antigravity`, `agy`), tự dò qua `env -> PATH -> thư mục chuẩn của OS` (trên Windows chỉ chạy `.exe` gốc).
+  - Truyền tham số qua `Command::args([...])`, cấm tuyệt đối gọi `cmd /C` hay `sh -c`; cô lập thư mục tạm rỗng + RAII xóa file tạm `-o`; bóc JSON envelope cho `agy` (`response`) và `claude` (`result`).
+  - Bật `kill_on_drop(true)` để tiêu diệt tiến trình con ngay khi timeout; `BudgetProvider` giữ SLA `< 4s` cho `OPENAI_COMPATIBLE` và dùng `CliTimeBudgets` (`20s/20s/42s`) khi chạy `CLI_*`.
 - **Observability:**
   - Xuất Prometheus metrics với bounded labels: `vergil_agent_calls_total{agent,provider,outcome}`, `vergil_agent_duration_seconds{agent,provider}`, `vergil_llm_retries_total{provider,reason}`.
   - Không log prompt thô hoặc ảnh base64; chỉ log `request_id`, `agent`, `provider`, `latency_ms`, `score`, `timed_out`, `error_kind`.
 
 ### 4. Runtime Provider & External Harness Connection Management (BYOK)
 - Backend cung cấp API quản lý kết nối AI & Agent Harness (không yêu cầu khởi động lại server, không bao giờ trả `apiKey` thô ra response hoặc log):
-  - `GET /api/v1/providers`: Trả `ProviderSettingsResponse` gồm `defaultProvider`, `agentOverrides`, thông tin `openaiCompat` đã che khóa (`hasApiKey`, `apiKeyHint`), danh sách khả dụng `cliHarnesses` (`claude`, `codex`, `antigravity` tự dò trên PATH), và cấu hình bộ lọc **Laya System 1** (`layaTriage`: `enabled`, `baseUrl`, `model`, `threshold`, `hasApiKey`, `apiKeyHint`).
-  - `PUT /api/v1/providers`: Cập nhật cấu hình `OpenAI-compatible`, đổi `defaultProvider` / `agentOverrides`, hoặc cấu hình **Laya System 1** (`LAYA_BASE_URL`, `LAYA_MODEL`, `LAYA_SCAN_THRESHOLD`) và hot-swap nguyên tử.
-  - `POST /api/v1/providers/test`: Kiểm tra kết nối trực tiếp tới provider đang chọn (`OPENAI_COMPATIBLE`, `CLI_*`, hoặc `LAYA_SYSTEM_ONE` gọi `POST /v1/systemone`) và trả `TestProviderResponse { ok, provider, model, latencyMs, message }`.
+  - `GET /api/v1/providers` (`?refresh=true` để probe live): Trả `ProviderSettingsResponse` gồm `defaultProvider`, `agentOverrides`, `openaiCompat` đã che khóa (`hasApiKey`, `apiKeyHint`), `cliHarnesses` (`agy`, `codex`, `claude` kèm `authStatus`, `accountLabel`, `selectedModel`, `availableModels`), và cấu hình **Laya System 1**.
+  - `PUT /api/v1/providers`: Cập nhật cấu hình `OpenAI-compatible`, `cliModels`, đổi `defaultProvider` / `agentOverrides`, hoặc cấu hình **Laya System 1**, hot-swap nguyên tử và lưu phần không chứa bí mật xuống `%LOCALAPPDATA%\vergil\provider-settings.json` (Windows) / `$XDG_CONFIG_HOME/vergil/provider-settings.json` (Unix).
+  - `POST /api/v1/providers/cli/connect` & `POST /api/v1/providers/cli/login`: Kết nối 1-click CLI đã đăng nhập hoặc mở luồng OAuth gốc của CLI (detached, không qua shell).
+  - `POST /api/v1/providers/test`: Kiểm tra kết nối trực tiếp tới provider đang chọn (`OPENAI_COMPATIBLE` `6s` timeout, `CLI_*` `20s` timeout) và trả `TestProviderResponse { ok, provider, model, latencyMs, message }`.
 - Kiểm soát truy cập: bảo vệ bởi cờ `PROVIDER_ADMIN_ENABLED` (mặc định `true` cho local/desktop, tắt hoặc kết hợp `AUTH_MODE=api_key` trên public deployment).
 
 ### 5. Lớp lọc System 1 trước khi gọi Multi-Agent (`LayaSystemOneClient` — `POST /api/v1/triage`)

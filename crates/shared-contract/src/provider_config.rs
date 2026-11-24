@@ -25,12 +25,32 @@ pub struct OpenAiCompatSettingsView {
     pub api_key_hint: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CliAuthStatus {
+    Authenticated,
+    NeedsLogin,
+    #[default]
+    NotInstalled,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliHarnessStatus {
     pub provider: ProviderKindDto,
     pub binary: String,
     pub is_available: bool,
+    #[serde(default)]
+    pub auth_status: CliAuthStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_model: Option<String>,
+    #[serde(default)]
+    pub available_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -131,6 +151,110 @@ pub struct UpdateProviderSettingsRequest {
     pub openai_compat: Option<OpenAiCompatSettingsUpdate>,
     #[serde(default)]
     pub laya_triage: Option<LayaTriageSettingsUpdate>,
+    #[serde(default)]
+    pub cli_models: Option<BTreeMap<ProviderKindDto, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectCliProviderRequest {
+    pub provider: ProviderKindDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectCliProviderResponse {
+    pub ok: bool,
+    pub provider: ProviderKindDto,
+    pub auth_status: CliAuthStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ProviderSettingsResponse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliLoginRequest {
+    pub provider: ProviderKindDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliLoginResponse {
+    pub started: bool,
+    pub provider: ProviderKindDto,
+    pub auth_status: CliAuthStatus,
+    pub message: String,
+}
+
+impl ProviderKindDto {
+    #[must_use]
+    pub const fn is_cli(self) -> bool {
+        matches!(
+            self,
+            Self::CliClaude | Self::CliCodex | Self::CliAntigravity
+        )
+    }
+}
+
+fn validate_cli_model_name(field: &str, model: &str) -> Option<FieldViolation> {
+    let trimmed = model.trim();
+    if trimmed.chars().count() > 200 {
+        return Some(FieldViolation::new(
+            field,
+            "MAX_LENGTH_EXCEEDED",
+            "CLI model name must not exceed 200 characters",
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '|' | ';' | '&' | '`' | '$' | '>' | '<'))
+    {
+        return Some(FieldViolation::new(
+            field,
+            "INVALID_CHARACTERS",
+            "CLI model name contains disallowed characters",
+        ));
+    }
+    None
+}
+
+impl ConnectCliProviderRequest {
+    pub fn validate(&self) -> Result<(), Vec<FieldViolation>> {
+        let mut violations = Vec::new();
+        if !self.provider.is_cli() {
+            violations.push(FieldViolation::new(
+                "provider",
+                "INVALID_PROVIDER",
+                "provider must be one of CLI_CLAUDE, CLI_CODEX, or CLI_ANTIGRAVITY",
+            ));
+        }
+        if let Some(model) = &self.model {
+            if let Some(err) = validate_cli_model_name("model", model) {
+                violations.push(err);
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations)
+        }
+    }
+}
+
+impl CliLoginRequest {
+    pub fn validate(&self) -> Result<(), Vec<FieldViolation>> {
+        if !self.provider.is_cli() {
+            return Err(vec![FieldViolation::new(
+                "provider",
+                "INVALID_PROVIDER",
+                "provider must be one of CLI_CLAUDE, CLI_CODEX, or CLI_ANTIGRAVITY",
+            )]);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -223,6 +347,19 @@ impl UpdateProviderSettingsRequest {
                         "OUT_OF_RANGE",
                         "layaTriage.threshold must be between 0.05 and 0.95",
                     ));
+                }
+            }
+        }
+        if let Some(cli_models) = &self.cli_models {
+            for (&provider, model) in cli_models {
+                if !provider.is_cli() {
+                    violations.push(FieldViolation::new(
+                        "cliModels",
+                        "INVALID_PROVIDER",
+                        "cliModels keys must be CLI providers",
+                    ));
+                } else if let Some(err) = validate_cli_model_name("cliModels", model) {
+                    violations.push(err);
                 }
             }
         }

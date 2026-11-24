@@ -14,17 +14,25 @@
     {
       "provider": "CLI_CLAUDE",
       "binary": "claude",
-      "isAvailable": false
+      "isAvailable": false,
+      "authStatus": "NOT_INSTALLED",
+      "availableModels": []
     },
     {
       "provider": "CLI_CODEX",
       "binary": "codex",
-      "isAvailable": false
+      "isAvailable": false,
+      "authStatus": "NOT_INSTALLED",
+      "availableModels": []
     },
     {
       "provider": "CLI_ANTIGRAVITY",
-      "binary": "antigravity",
-      "isAvailable": true
+      "binary": "agy",
+      "isAvailable": true,
+      "authStatus": "AUTHENTICATED",
+      "accountLabel": "Antigravity CLI",
+      "selectedModel": "gemini-3.8-flash-low",
+      "availableModels": ["gemini-3.8-flash-low"]
     }
   ],
   "layaTriage": {

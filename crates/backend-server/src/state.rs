@@ -67,13 +67,37 @@ impl AppState {
     pub fn new(config: ServerConfig, db_pool: Option<PgPool>) -> Result<Self, HarnessError> {
         let harness_cfg = HarnessConfig::from_env()?;
         let detector_cfg = DetectorConfig::from_env();
-        Self::with_harness(config, db_pool, harness_cfg, detector_cfg)
+        let providers = Arc::new(ProviderManager::with_default_persistence(harness_cfg)?);
+        Self::with_providers(config, db_pool, providers, detector_cfg)
     }
 
     pub fn with_harness(
         config: ServerConfig,
         db_pool: Option<PgPool>,
         harness_cfg: HarnessConfig,
+        detector_cfg: DetectorConfig,
+    ) -> Result<Self, HarnessError> {
+        Self::with_persistence_path(config, db_pool, harness_cfg, detector_cfg, None)
+    }
+
+    pub fn with_persistence_path(
+        config: ServerConfig,
+        db_pool: Option<PgPool>,
+        harness_cfg: HarnessConfig,
+        detector_cfg: DetectorConfig,
+        persistence_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, HarnessError> {
+        let providers = Arc::new(ProviderManager::with_persistence_path(
+            harness_cfg,
+            persistence_path,
+        )?);
+        Self::with_providers(config, db_pool, providers, detector_cfg)
+    }
+
+    fn with_providers(
+        config: ServerConfig,
+        db_pool: Option<PgPool>,
+        providers: Arc<ProviderManager>,
         detector_cfg: DetectorConfig,
     ) -> Result<Self, HarnessError> {
         let rate_limiter = Arc::new(RateLimiter::new(
@@ -86,8 +110,7 @@ impl AppState {
             None
         };
 
-        let budgets = harness_cfg.budgets;
-        let providers = Arc::new(ProviderManager::new(harness_cfg)?);
+        let budgets = providers.effective_budgets();
         let intel_store = Arc::new(IntelStore::new(db_pool.clone()));
         let threats: Arc<dyn ThreatLookup> = Arc::clone(&intel_store) as Arc<dyn ThreatLookup>;
         let orchestrator = Arc::new(build_orchestrator_with_threats(

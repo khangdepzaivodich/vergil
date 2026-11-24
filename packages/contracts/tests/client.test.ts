@@ -155,7 +155,8 @@ describe("HttpVergilClient", () => {
     const providerClient = new HttpVergilClient({
       baseUrl: "http://127.0.0.1:8080",
       fetchImpl: vi.fn<typeof fetch>(async (url, init) => {
-        if (String(url).endsWith("/providers/test")) {
+        const target = String(url);
+        if (target.endsWith("/providers/test")) {
           return new Response(
             JSON.stringify({
               ok: true,
@@ -167,6 +168,29 @@ describe("HttpVergilClient", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
+        if (target.endsWith("/providers/cli/connect")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              provider: "CLI_ANTIGRAVITY",
+              authStatus: "AUTHENTICATED",
+              message: "Đã kết nối Antigravity CLI",
+              settings: providerFixture,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (target.endsWith("/providers/cli/login")) {
+          return new Response(
+            JSON.stringify({
+              started: true,
+              provider: "CLI_CODEX",
+              authStatus: "NEEDS_LOGIN",
+              message: "Đã mở trình duyệt đăng nhập Codex",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
         expect(["GET", "PUT"]).toContain(init?.method);
         return new Response(JSON.stringify(providerFixture), {
           status: 200,
@@ -174,7 +198,7 @@ describe("HttpVergilClient", () => {
         });
       }),
     });
-    expect((await providerClient.getProviderSettings()).defaultProvider).toBe(
+    expect((await providerClient.getProviderSettings(undefined, { refresh: true })).defaultProvider).toBe(
       "OPENAI_COMPATIBLE",
     );
     expect(
@@ -182,8 +206,20 @@ describe("HttpVergilClient", () => {
         await providerClient.updateProviderSettings({
           defaultProvider: "OPENAI_COMPATIBLE",
           openaiCompat: { model: "gpt-4o-mini" },
+          cliModels: { CLI_ANTIGRAVITY: "gemini-3.8-flash-low" },
         })
       ).openaiCompat.hasApiKey,
+    ).toBe(true);
+    expect(
+      (
+        await providerClient.connectCliProvider({
+          provider: "CLI_ANTIGRAVITY",
+          model: "gemini-3.8-flash-low",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (await providerClient.startCliLogin({ provider: "CLI_CODEX" })).started,
     ).toBe(true);
     expect((await providerClient.testProviderConnection()).ok).toBe(true);
 
@@ -274,6 +310,29 @@ describe("TauriVergilClient & createVergilClient", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
+      if (target.endsWith("/providers/cli/connect")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            provider: "CLI_ANTIGRAVITY",
+            authStatus: "AUTHENTICATED",
+            message: "OK",
+            settings: loadFixture("provider_settings.json"),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (target.endsWith("/providers/cli/login")) {
+        return new Response(
+          JSON.stringify({
+            started: true,
+            provider: "CLI_CODEX",
+            authStatus: "NEEDS_LOGIN",
+            message: "Started",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       if (target.endsWith("/triage/test")) {
         return new Response(
           JSON.stringify({
@@ -322,6 +381,12 @@ describe("TauriVergilClient & createVergilClient", () => {
     expect((await desktopClient.updateProviderSettings({})).defaultProvider).toBe(
       "OPENAI_COMPATIBLE",
     );
+    expect(
+      (await desktopClient.connectCliProvider({ provider: "CLI_ANTIGRAVITY" })).ok,
+    ).toBe(true);
+    expect(
+      (await desktopClient.startCliLogin({ provider: "CLI_CODEX" })).started,
+    ).toBe(true);
     expect((await desktopClient.testProviderConnection()).ok).toBe(true);
     expect((await desktopClient.testLayaConnection()).ok).toBe(true);
     expect((await desktopClient.triageUrl({ url: "https://github.com" })).shouldScan).toBe(false);

@@ -213,3 +213,36 @@ fn redaction_strips_otp_cards_tokens_and_query_secrets() {
     assert!(!safe_chat.contains("654321"));
     assert!(safe_chat.contains("[REDACTED_OTP]"));
 }
+
+#[test]
+fn cli_connect_and_login_validation_enforces_cli_providers_and_safe_models() {
+    use shared_contract::{CliLoginRequest, ConnectCliProviderRequest, ProviderKindDto};
+
+    let bad_connect = ConnectCliProviderRequest {
+        provider: ProviderKindDto::OpenaiCompatible,
+        model: None,
+    };
+    assert!(bad_connect.validate().is_err());
+
+    let bad_model = ConnectCliProviderRequest {
+        provider: ProviderKindDto::CliAntigravity,
+        model: Some("gemini;rm -rf /".to_owned()),
+    };
+    assert!(bad_model.validate().is_err());
+
+    let ok_connect = ConnectCliProviderRequest {
+        provider: ProviderKindDto::CliAntigravity,
+        model: Some("gemini-3.8-flash-low".to_owned()),
+    };
+    assert!(ok_connect.validate().is_ok());
+
+    let bad_login = CliLoginRequest {
+        provider: ProviderKindDto::OpenaiCompatible,
+    };
+    assert!(bad_login.validate().is_err());
+
+    let ok_login = CliLoginRequest {
+        provider: ProviderKindDto::CliCodex,
+    };
+    assert!(ok_login.validate().is_ok());
+}

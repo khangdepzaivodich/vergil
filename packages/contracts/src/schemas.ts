@@ -382,10 +382,23 @@ export type OpenAiCompatSettingsView = z.infer<
   typeof OpenAiCompatSettingsViewSchema
 >;
 
+export const CliAuthStatusSchema = z.enum([
+  "AUTHENTICATED",
+  "NEEDS_LOGIN",
+  "NOT_INSTALLED",
+  "UNAVAILABLE",
+]);
+export type CliAuthStatus = z.infer<typeof CliAuthStatusSchema>;
+
 export const CliHarnessStatusSchema = z.object({
   provider: ProviderKindSchema,
   binary: z.string(),
   isAvailable: z.boolean(),
+  authStatus: CliAuthStatusSchema.default("NOT_INSTALLED"),
+  accountLabel: z.string().optional(),
+  selectedModel: z.string().optional(),
+  availableModels: z.array(z.string()).default([]),
+  statusMessage: z.string().optional(),
 });
 export type CliHarnessStatus = z.infer<typeof CliHarnessStatusSchema>;
 
@@ -458,10 +471,43 @@ export const UpdateProviderSettingsRequestSchema = z.object({
     .optional(),
   openaiCompat: OpenAiCompatSettingsUpdateSchema.optional(),
   layaTriage: LayaTriageSettingsUpdateSchema.optional(),
+  cliModels: z.partialRecord(ProviderKindSchema, z.string().max(200)).optional(),
 });
 export type UpdateProviderSettingsRequest = z.infer<
   typeof UpdateProviderSettingsRequestSchema
 >;
+
+export const ConnectCliProviderRequestSchema = z.object({
+  provider: ProviderKindSchema,
+  model: z.string().max(200).optional(),
+});
+export type ConnectCliProviderRequest = z.infer<
+  typeof ConnectCliProviderRequestSchema
+>;
+
+export const ConnectCliProviderResponseSchema = z.object({
+  ok: z.boolean(),
+  provider: ProviderKindSchema,
+  authStatus: CliAuthStatusSchema,
+  message: z.string(),
+  settings: ProviderSettingsResponseSchema.optional(),
+});
+export type ConnectCliProviderResponse = z.infer<
+  typeof ConnectCliProviderResponseSchema
+>;
+
+export const CliLoginRequestSchema = z.object({
+  provider: ProviderKindSchema,
+});
+export type CliLoginRequest = z.infer<typeof CliLoginRequestSchema>;
+
+export const CliLoginResponseSchema = z.object({
+  started: z.boolean(),
+  provider: ProviderKindSchema,
+  authStatus: CliAuthStatusSchema,
+  message: z.string(),
+});
+export type CliLoginResponse = z.infer<typeof CliLoginResponseSchema>;
 
 export const TestProviderRequestSchema = z.object({
   provider: ProviderKindSchema.optional(),

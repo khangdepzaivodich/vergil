@@ -23,8 +23,8 @@ pub use lookalike::{detect_lookalike, normalize_confusables, LookalikeMatch};
 pub use triage_gate::{is_routine_trusted_domain, TriageEngine};
 
 use agent_harness::{
-    ExplainerAgent, NoopThreatLookup, Orchestrator, ProviderManager, ScamAgent, ThreatLookup,
-    ThresholdProvider, TimeBudgets,
+    BudgetProvider, ExplainerAgent, NoopThreatLookup, Orchestrator, ProviderManager, ScamAgent,
+    ThreatLookup, ThresholdProvider, TimeBudgets,
 };
 use std::env;
 use std::sync::Arc;
@@ -86,7 +86,11 @@ pub fn build_orchestrator_with_threats(
         Arc::new(ContentAgent::new(Arc::clone(&providers))),
         Arc::new(FormVisualAgent::new(Arc::clone(&providers))),
     ];
-    let explainer: Arc<dyn ExplainerAgent> = Arc::new(LlmExplainerAgent::new(providers));
+    let explainer: Arc<dyn ExplainerAgent> =
+        Arc::new(LlmExplainerAgent::new(Arc::clone(&providers)));
+    let budget_provider: Arc<dyn BudgetProvider> = providers;
 
-    Orchestrator::new(specialists, explainer, budgets).with_threshold_provider(thresholds)
+    Orchestrator::new(specialists, explainer, budgets)
+        .with_threshold_provider(thresholds)
+        .with_budget_provider(budget_provider)
 }

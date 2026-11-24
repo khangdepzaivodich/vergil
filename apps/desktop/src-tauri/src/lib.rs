@@ -58,7 +58,7 @@ fn set_window_theme(window: tauri::Window, dark: bool) {
             unsafe {
                 // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Windows 10 20H1+ / Windows 11)
                 DwmSetWindowAttribute(
-                    hwnd.0 as *mut c_void,
+                    hwnd.0,
                     20,
                     &use_dark_mode as *const _ as *const c_void,
                     std::mem::size_of::<i32>() as u32,
@@ -209,12 +209,11 @@ pub fn run() {
                     }
                 }
                 // Minimize button: hide to tray when close_to_tray is enabled.
-                tauri::WindowEvent::Resized(_) => {
+                tauri::WindowEvent::Resized(_)
                     if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
-                        && window.is_minimized().unwrap_or(false)
-                    {
-                        let _ = window.hide();
-                    }
+                        && window.is_minimized().unwrap_or(false) =>
+                {
+                    let _ = window.hide();
                 }
                 _ => {}
             }
