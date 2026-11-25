@@ -48,7 +48,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 
 ### Phase 3: Zalo/WhatsApp `Alt+Q` Region Capture (`US-28`)
 - [x] Task 6: Register global shortcut `Alt+Q` and transparent snip capture window returning cropped PNG `base64` *(đã xong phần Rust `snip_capture.rs` & `SnipView.tsx` ở `apps/web`)*
-- [ ] Task 7: Wire `Alt+Q` capture to `POST /api/v1/scans` (`CHAT_IMAGE`) and display Vision result in Overlay/Toast *(đã xong IPC `complete_snip_capture` gửi `POST /api/v1/scans` phía Rust; chờ `SnipView.tsx` & `OverlayView.tsx` từ Chương)*
+- [x] Task 7: Wire `Alt+Q` capture to `POST /api/v1/scans` (`CHAT_IMAGE`) and display Vision result in Overlay/Toast *(đã hoàn thiện luồng Backend `Orchestrator` + Desktop `snip_capture.rs`/`window_manager.rs`/`commands.rs` + UI `ToastView.tsx`/`OverlayView.tsx`/`MonitorView.tsx`, bao gồm thông báo lỗi trung thực + nút **Kết nối AI**)*
 
 ### Checkpoint 3: After Tasks 6–7
 - [ ] `Alt+Q` chụp vùng khung chat/bill giả MoMo trên Windows 11 → gọi Vision `FormVisualAgent` và hiển thị cảnh báo + câu hỏi kiểm chứng

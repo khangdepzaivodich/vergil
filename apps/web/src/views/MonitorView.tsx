@@ -6,8 +6,10 @@ import {
   Loader2,
   ShieldCheck,
   ShieldOff,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   type ActiveBrowserSnapshot,
@@ -15,6 +17,7 @@ import {
   type DesktopControlClient,
   type ProtectionMode,
   type ProtectionStatus,
+  type ScanReport,
   type ScanStartedEvent,
   type TriageSource,
   type VergilClient,
@@ -23,6 +26,7 @@ import { BrowserIcon } from "../components/BrowserIcon.js";
 import { SelectDropdown } from "../components/SelectDropdown.js";
 import { RiskBadge } from "../components/RiskBadge.js";
 import { ScanResultCard } from "../components/ScanResultCard.js";
+import type { ScanErrorPayload } from "./ToastView.js";
 
 interface Props {
   client: VergilClient;
@@ -45,6 +49,8 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
   });
   const [activeBrowser, setActiveBrowser] = useState<ActiveBrowserSnapshot | null>(null);
   const [scanningPreview, setScanningPreview] = useState<string | null>(null);
+  const [latestSpecialScan, setLatestSpecialScan] = useState<ScanReport | null>(null);
+  const [scanErrorBanner, setScanErrorBanner] = useState<ScanErrorPayload | null>(null);
   const [activity, setActivity] = useState<BrowserActivityEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterCategory>("ALL");
@@ -57,12 +63,14 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
       desktopClient.getProtectionStatus(),
       desktopClient.getActiveBrowser(),
       desktopClient.getRecentActivity(),
+      invoke<ScanErrorPayload | null>("get_pending_scan_error").catch(() => null),
     ])
-      .then(([st, browser, recent]) => {
+      .then(([st, browser, recent, pendingErr]) => {
         if (!active) return;
         setStatus(st);
         setActiveBrowser(browser);
         setActivity(recent);
+        if (pendingErr) setScanErrorBanner(pendingErr);
       })
       .catch(() => {});
 
@@ -74,6 +82,20 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
 
     void listen<ScanStartedEvent>("vergil://scan-started", (event) => {
       setScanningPreview(event.payload.targetPreview);
+      setScanErrorBanner(null);
+    }).then((unlisten) => cleanups.push(unlisten));
+
+    void listen<ScanReport>("vergil://scan-completed", (event) => {
+      setScanningPreview(null);
+      setScanErrorBanner(null);
+      if (event.payload.channel !== "WEB_URL") {
+        setLatestSpecialScan(event.payload);
+      }
+    }).then((unlisten) => cleanups.push(unlisten));
+
+    void listen<ScanErrorPayload>("vergil://scan-error", (event) => {
+      setScanningPreview(null);
+      setScanErrorBanner(event.payload);
     }).then((unlisten) => cleanups.push(unlisten));
 
     void listen<BrowserActivityEvent>("vergil://browser-activity", (event) => {
@@ -268,6 +290,62 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
         </div>
       )}
 
+      {scanErrorBanner && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Không thể phân tích {scanErrorBanner.targetPreview}
+              </p>
+              <p className="mt-0.5">{scanErrorBanner.message}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenProviders}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2.5 py-1 text-xs font-medium text-rose-900 transition-colors hover:bg-rose-200"
+            >
+              <span>Kết nối AI</span>
+              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Đóng thông báo lỗi"
+              onClick={() => {
+                setScanErrorBanner(null);
+                void invoke("dismiss_scan_error").catch(() => {});
+              }}
+              className="rounded-md p-1 text-rose-500 hover:bg-rose-100 hover:text-rose-800"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {latestSpecialScan && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Kết quả phân tích vừa hoàn tất
+            </h2>
+            <button
+              type="button"
+              onClick={() => setLatestSpecialScan(null)}
+              className="text-xs text-zinc-500 hover:text-zinc-800"
+            >
+              Ẩn
+            </button>
+          </div>
+          <ScanResultCard report={latestSpecialScan} client={client} />
+        </section>
+      )}
+
       {/* 3. Activity section with filters */}
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-3">
@@ -414,7 +492,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
                         <button
                           type="button"
                           onClick={onOpenProviders}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-900 hover:bg-rose-100/60"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2.5 py-1 text-xs font-medium text-rose-900 transition-colors hover:bg-rose-200"
                         >
                           <span>Cấu hình AI</span>
                           <ArrowRight className="h-3 w-3" aria-hidden="true" />

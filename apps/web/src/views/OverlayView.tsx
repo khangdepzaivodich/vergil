@@ -81,7 +81,12 @@ export function OverlayView({
   }
 
   return (
-    <div className="flex h-screen flex-col justify-between bg-white p-6 text-zinc-900 select-none">
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="vergil-overlay-headline"
+      className="flex h-screen flex-col justify-between bg-white p-6 text-zinc-900 select-none"
+    >
       <div className="space-y-4 overflow-y-auto pr-1">
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 pb-3">
           <div className="flex items-center gap-2 text-rose-700">
@@ -92,7 +97,10 @@ export function OverlayView({
         </div>
 
         <div className="space-y-1.5">
-          <h1 className="text-lg font-semibold leading-snug text-zinc-900">
+          <h1
+            id="vergil-overlay-headline"
+            className="text-lg font-semibold leading-snug text-zinc-900"
+          >
             {report.headlineVi}
           </h1>
           <p className="text-sm leading-relaxed text-zinc-700">
@@ -119,13 +127,16 @@ export function OverlayView({
         )}
 
         {report.verifyQuestions.length > 0 && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-            <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-800">
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-amber-800">
               Câu hỏi tự kiểm chứng
             </h2>
-            <ul className="list-disc space-y-1 pl-5 text-sm text-amber-900">
+            <ul className="space-y-2 text-sm text-amber-950">
               {report.verifyQuestions.slice(0, 2).map((q, idx) => (
-                <li key={idx}>{q.questionVi}</li>
+                <li key={idx} className="space-y-0.5">
+                  <p className="font-medium">{q.questionVi}</p>
+                  <p className="text-xs text-amber-800">{q.safeAnswerHintVi}</p>
+                </li>
               ))}
             </ul>
           </div>

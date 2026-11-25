@@ -21,6 +21,36 @@
         "resizable": true,
         "visible": true,
         "transparent": true
+      },
+      {
+        "label": "snip",
+        "title": "Chụp vùng kiểm tra — Vergil",
+        "url": "index.html#/snip",
+        "width": 800,
+        "height": 600,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "transparent": false
+      },
+      {
+        "label": "snip-intro",
+        "title": "Vergil Snip",
+        "url": "index.html#/snip-intro",
+        "width": 248,
+        "height": 76,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "transparent": true
       }
     ],
     "security": {

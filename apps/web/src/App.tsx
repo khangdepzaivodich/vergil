@@ -5,12 +5,14 @@ import {
   type DesktopControlClient,
 } from "@vergil/contracts";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Sidebar, type NavTab } from "./components/Sidebar.js";
 import { HistoryView } from "./views/HistoryView.js";
 import { MonitorView } from "./views/MonitorView.js";
 import { OverlayView } from "./views/OverlayView.js";
 import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
 import { SettingsView } from "./views/SettingsView.js";
+import { SnipIntroView } from "./views/SnipIntroView.js";
 import { SnipView } from "./views/SnipView.js";
 import { ToastView } from "./views/ToastView.js";
 
@@ -38,6 +40,9 @@ export function App() {
   }
   if (hashRoute.startsWith("#/toast")) {
     return <ToastView />;
+  }
+  if (hashRoute.startsWith("#/snip-intro")) {
+    return <SnipIntroView />;
   }
   if (hashRoute.startsWith("#/snip")) {
     return <SnipView />;
@@ -113,6 +118,23 @@ function MainShell() {
         );
       })
       .catch(() => {});
+  }, [inDesktop]);
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    const unlistenPromise = listen<string>("vergil://navigate-tab", (event) => {
+      if (
+        event.payload === "monitor" ||
+        event.payload === "history" ||
+        event.payload === "providers" ||
+        event.payload === "settings"
+      ) {
+        setActiveTab(event.payload);
+      }
+    });
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
   }, [inDesktop]);
 
   return (
