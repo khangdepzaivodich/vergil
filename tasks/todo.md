@@ -151,14 +151,14 @@
 **Description:** Đăng ký phím tắt toàn cục `Alt+Q` (`tauri-plugin-global-shortcut`) mở cửa sổ chụp vùng màn hình trong suốt (`snip`) cho phép người dùng khoanh vùng khung chat Zalo/WhatsApp hoặc ảnh bill chuyển khoản, cắt ảnh vùng chọn bằng `xcap` ra PNG `base64` trong bộ nhớ.
 
 **Acceptance criteria:**
-- [ ] Nhấn `Alt+Q` từ bất kỳ ứng dụng nào (Zalo PC, WhatsApp, trình duyệt) mở overlay chọn vùng chụp; bấm `Esc` hủy sạch. *(đã xong phần Rust `snip_capture.rs` & global shortcut `Alt+Q` — chờ `SnipView.tsx` từ Chương)*
+- [x] Nhấn `Alt+Q` từ bất kỳ ứng dụng nào (Zalo PC, WhatsApp, trình duyệt) mở overlay chọn vùng chụp; bấm `Esc` hủy sạch. *(đã xong phần Rust `snip_capture.rs`, global shortcut `Alt+Q` & `SnipView.tsx`)*
 - [x] Cắt đúng tọa độ DPI màn hình (hỗ trợ Windows scaling 100%/125%/150%) và giới hạn kích thước `< 5 MB` base64.
 - [x] Không lưu ảnh chụp thô xuống đĩa cứng.
 
 **Verification:**
 - [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
 - [x] Build web pass: `pnpm run build:web`
-- [ ] Manual check: Nhấn `Alt+Q`, kéo chọn vùng màn hình và xác nhận trả về PNG hợp lệ.
+- [x] Manual check: Nhấn `Alt+Q`, kéo chọn vùng màn hình và xác nhận trả về PNG hợp lệ.
 
 **Dependencies:** Task 2
 

@@ -7,10 +7,10 @@ use shared_contract::{
 };
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
 use uuid::Uuid;
 
@@ -20,6 +20,10 @@ pub const SNIP_SHORTCUT: &str = "Alt+Q";
 const SNIP_ROUTE: &str = "index.html#/snip";
 const MAX_SNIP_BASE64_LEN: usize = 6_500_000;
 const MIN_SNIP_PX: u32 = 8;
+const OFFSCREEN_POS: f64 = -30_000.0;
+
+static SNIP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CURRENT_LABEL: Mutex<String> = Mutex::new(String::new());
 
 pub struct SnipScreenBuffer {
     pub width: u32,
@@ -27,11 +31,22 @@ pub struct SnipScreenBuffer {
     pub rgba: Vec<u8>,
     pub scale_factor: f64,
     pub source_app: Option<String>,
+    pub logical_x: f64,
+    pub logical_y: f64,
 }
 
-#[derive(Default)]
 pub struct SnipState {
     buffer: Mutex<Option<SnipScreenBuffer>>,
+    shortcut: Mutex<String>,
+}
+
+impl Default for SnipState {
+    fn default() -> Self {
+        Self {
+            buffer: Mutex::new(None),
+            shortcut: Mutex::new(SNIP_SHORTCUT.to_owned()),
+        }
+    }
 }
 
 impl SnipState {
@@ -43,6 +58,20 @@ impl SnipState {
 
     pub fn take_buffer(&self) -> Option<SnipScreenBuffer> {
         self.buffer.lock().ok().and_then(|mut guard| guard.take())
+    }
+
+    #[must_use]
+    pub fn get_shortcut(&self) -> String {
+        self.shortcut
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| SNIP_SHORTCUT.to_owned())
+    }
+
+    pub fn set_shortcut(&self, shortcut: &str) {
+        if let Ok(mut guard) = self.shortcut.lock() {
+            shortcut.clone_into(&mut guard);
+        }
     }
 }
 
@@ -168,8 +197,127 @@ fn encode_dynamic_to_base64(mut dyn_img: DynamicImage) -> Result<String, String>
     Err("Captured image exceeds maximum allowed payload size".to_owned())
 }
 
-/// Registers the global `Alt+Q` shortcut asynchronously off `.setup()` so main-thread
-/// hotkey registration never blocks startup or fails the app if another program owns `Alt+Q`.
+const SHORTCUT_CONFIG_FILE: &str = "snip-shortcut.txt";
+
+pub fn normalize_shortcut(raw: &str) -> Result<String, String> {
+    let parts: Vec<&str> = raw
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return Err(
+            "Phím tắt phải gồm ít nhất 1 phím bổ trợ (Ctrl/Alt/Shift) và 1 phím chính.".to_owned(),
+        );
+    }
+
+    let mut has_ctrl = false;
+    let mut has_alt = false;
+    let mut has_shift = false;
+    let mut has_super = false;
+    let mut main_key: Option<String> = None;
+
+    for part in parts {
+        match part.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => has_ctrl = true,
+            "ALT" | "OPTION" => has_alt = true,
+            "SHIFT" => has_shift = true,
+            "SUPER" | "WIN" | "META" | "CMD" | "COMMAND" => has_super = true,
+            "ESC" | "ESCAPE" => {
+                return Err("Không thể đặt phím Escape làm phím tắt chụp màn hình.".to_owned());
+            }
+            upper => {
+                let valid_main = (upper.len() == 1
+                    && upper.chars().all(|c| c.is_ascii_alphanumeric()))
+                    || (upper.starts_with('F')
+                        && upper[1..]
+                            .parse::<u8>()
+                            .is_ok_and(|n| (1..=12).contains(&n)));
+                if !valid_main {
+                    return Err(format!("Phím chính không hợp lệ: {part}"));
+                }
+                if main_key.is_some() {
+                    return Err("Chỉ được chọn một phím chính trong tổ hợp phím tắt.".to_owned());
+                }
+                main_key = Some(upper.to_owned());
+            }
+        }
+    }
+
+    if !(has_ctrl || has_alt || has_shift || has_super) {
+        return Err(
+            "Phím tắt phải có ít nhất một phím bổ trợ (Ctrl, Alt, Shift hoặc Win).".to_owned(),
+        );
+    }
+    let key = main_key.ok_or_else(|| "Thiếu phím chính (ví dụ: Q, S, F9).".to_owned())?;
+
+    let mut out = Vec::with_capacity(5);
+    if has_ctrl {
+        out.push("Ctrl".to_owned());
+    }
+    if has_alt {
+        out.push("Alt".to_owned());
+    }
+    if has_shift {
+        out.push("Shift".to_owned());
+    }
+    if has_super {
+        out.push("Super".to_owned());
+    }
+    out.push(key);
+    Ok(out.join("+"))
+}
+
+fn shortcut_config_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join(SHORTCUT_CONFIG_FILE))
+}
+
+fn load_persisted_shortcut(app: &AppHandle) -> String {
+    let Some(path) = shortcut_config_path(app) else {
+        return SNIP_SHORTCUT.to_owned();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return SNIP_SHORTCUT.to_owned();
+    };
+    normalize_shortcut(raw.trim()).unwrap_or_else(|_| SNIP_SHORTCUT.to_owned())
+}
+
+fn save_persisted_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+    let path = shortcut_config_path(app)
+        .ok_or_else(|| "Không xác định được thư mục cấu hình ứng dụng.".to_owned())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Không thể tạo thư mục cấu hình: {e}"))?;
+    }
+    std::fs::write(path, shortcut).map_err(|e| format!("Không thể lưu cấu hình phím tắt: {e}"))
+}
+
+#[cfg(desktop)]
+fn bind_global_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    app.global_shortcut()
+        .on_shortcut(shortcut, |app_handle, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let cloned = app_handle.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = start_snip_session(&cloned) {
+                        eprintln!("Snip shortcut trigger skipped: {err}");
+                    }
+                });
+            }
+        })
+        .map_err(|e| {
+            format!(
+                "Không thể đăng ký phím tắt {shortcut} (có thể đang trùng với ứng dụng khác): {e}"
+            )
+        })
+}
+
+/// Registers the global snip shortcut asynchronously off `.setup()` so main-thread
+/// hotkey registration never blocks startup or fails the app if another program owns it.
 pub fn register_snip_shortcut(app: &tauri::App) {
     let handle = app.handle().clone();
     let _ = std::thread::Builder::new()
@@ -177,24 +325,44 @@ pub fn register_snip_shortcut(app: &tauri::App) {
         .spawn(move || {
             #[cfg(desktop)]
             {
-                use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-                if let Err(err) = handle.global_shortcut().on_shortcut(
-                    SNIP_SHORTCUT,
-                    |app_handle, _shortcut, event| {
-                        if event.state == ShortcutState::Pressed {
-                            let cloned = app_handle.clone();
-                            std::thread::spawn(move || {
-                                if let Err(err) = start_snip_session(&cloned) {
-                                    eprintln!("Snip shortcut trigger skipped: {err}");
-                                }
-                            });
-                        }
-                    },
-                ) {
-                    eprintln!("Could not register global shortcut {SNIP_SHORTCUT}: {err}");
+                let shortcut = load_persisted_shortcut(&handle);
+                if let Some(state) = handle.try_state::<Arc<SnipState>>() {
+                    state.set_shortcut(&shortcut);
+                }
+                if let Err(err) = bind_global_shortcut(&handle, &shortcut) {
+                    eprintln!("Could not register global shortcut {shortcut}: {err}");
                 }
             }
         });
+}
+
+#[tauri::command]
+pub fn get_snip_shortcut(snip_state: State<'_, Arc<SnipState>>) -> String {
+    snip_state.get_shortcut()
+}
+
+#[tauri::command]
+pub fn set_snip_shortcut(
+    shortcut: String,
+    app: AppHandle,
+    snip_state: State<'_, Arc<SnipState>>,
+) -> Result<String, String> {
+    let normalized = normalize_shortcut(&shortcut)?;
+    let previous = snip_state.get_shortcut();
+
+    #[cfg(desktop)]
+    if normalized != previous {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        let _ = app.global_shortcut().unregister(previous.as_str());
+        if let Err(err) = bind_global_shortcut(&app, &normalized) {
+            let _ = bind_global_shortcut(&app, &previous);
+            return Err(err);
+        }
+    }
+
+    save_persisted_shortcut(&app, &normalized)?;
+    snip_state.set_shortcut(&normalized);
+    Ok(normalized)
 }
 
 pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
@@ -240,6 +408,8 @@ pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
         rgba,
         scale_factor,
         source_app,
+        logical_x,
+        logical_y,
     });
 
     open_or_show_snip_window(app, logical_x, logical_y, logical_w, logical_h)?;
@@ -254,41 +424,111 @@ fn open_or_show_snip_window(
     logical_w: f64,
     logical_h: f64,
 ) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(SNIP_WINDOW_LABEL) {
-        let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
-        let _ = win.set_size(LogicalSize::new(logical_w, logical_h));
-        let _ = win.set_always_on_top(true);
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
+    close_snip_window(app);
+
+    let label = format!(
+        "{SNIP_WINDOW_LABEL}-{}",
+        SNIP_SEQ.fetch_add(1, Ordering::SeqCst)
+    );
+    if let Ok(mut guard) = CURRENT_LABEL.lock() {
+        label.clone_into(&mut guard);
     }
 
     let win = WebviewWindowBuilder::new(
         app,
-        SNIP_WINDOW_LABEL,
+        label.as_str(),
         WebviewUrl::App(PathBuf::from(SNIP_ROUTE)),
     )
     .title("Chụp vùng kiểm tra — Vergil")
-    .position(logical_x, logical_y)
+    .position(OFFSCREEN_POS, OFFSCREEN_POS)
     .inner_size(logical_w, logical_h)
     .always_on_top(true)
     .decorations(false)
     .transparent(true)
+    .shadow(false)
     .resizable(false)
     .skip_taskbar(true)
-    .focused(true)
+    .focused(false)
     .build()
     .map_err(|e| format!("Failed to open snip window: {e}"))?;
+    drop(win);
 
-    let _ = win.show();
-    let _ = win.set_focus();
+    // Safety net: if the page never reports ready, still place the window on screen.
+    let fallback_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        if current_snip_label() == label {
+            place_snip_window(&fallback_app, logical_x, logical_y);
+        }
+    });
     Ok(())
 }
 
+fn current_snip_label() -> String {
+    CURRENT_LABEL
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
 fn close_snip_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(SNIP_WINDOW_LABEL) {
+    let label = current_snip_label();
+    if label.is_empty() {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(&label) {
         let _ = win.close();
     }
+}
+
+#[tauri::command]
+pub async fn get_snip_preview(snip_state: State<'_, Arc<SnipState>>) -> Result<String, String> {
+    let (rgba, width, height) = {
+        let guard = snip_state
+            .buffer
+            .lock()
+            .map_err(|_| "SnipState lock poisoned".to_owned())?;
+        let buf = guard
+            .as_ref()
+            .ok_or_else(|| "Không có ảnh màn hình đang chờ cắt".to_owned())?;
+        (buf.rgba.clone(), buf.width, buf.height)
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let img = RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| "Invalid RGBA image dimensions".to_owned())?;
+        let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
+        let mut buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut buf, ImageFormat::Jpeg)
+            .map_err(|e| format!("Failed encoding preview JPEG: {e}"))?;
+        Ok(BASE64_STANDARD.encode(buf.into_inner()))
+    })
+    .await
+    .map_err(|e| format!("Failed joining preview encoder task: {e}"))?
+}
+
+fn place_snip_window(app: &AppHandle, logical_x: f64, logical_y: f64) {
+    if let Some(win) = app.get_webview_window(&current_snip_label()) {
+        let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+pub fn show_snip_window(
+    app: AppHandle,
+    snip_state: State<'_, Arc<SnipState>>,
+) -> Result<(), String> {
+    let origin = snip_state
+        .buffer
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|b| (b.logical_x, b.logical_y)));
+    if let Some((x, y)) = origin {
+        place_snip_window(&app, x, y);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -406,8 +646,8 @@ async fn post_image_scan(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_physical_crop_rect, encode_cropped_rgba_to_base64, PhysicalCropRect,
-        MAX_SNIP_BASE64_LEN,
+        compute_physical_crop_rect, encode_cropped_rgba_to_base64, normalize_shortcut,
+        PhysicalCropRect, MAX_SNIP_BASE64_LEN,
     };
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use base64::Engine;
@@ -483,5 +723,20 @@ mod tests {
         let loaded = image::load_from_memory(&decoded).expect("decoded bytes must be valid PNG");
         assert_eq!(loaded.width(), 40);
         assert_eq!(loaded.height(), 30);
+    }
+
+    #[test]
+    fn normalizes_and_validates_snip_shortcuts() {
+        assert_eq!(normalize_shortcut("alt + q"), Ok("Alt+Q".to_owned()));
+        assert_eq!(
+            normalize_shortcut("shift+ctrl+s"),
+            Ok("Ctrl+Shift+S".to_owned())
+        );
+        assert_eq!(normalize_shortcut("ctrl+f9"), Ok("Ctrl+F9".to_owned()));
+
+        assert!(normalize_shortcut("Q").is_err());
+        assert!(normalize_shortcut("Ctrl+Escape").is_err());
+        assert!(normalize_shortcut("Ctrl+Alt").is_err());
+        assert!(normalize_shortcut("Ctrl+A+B").is_err());
     }
 }

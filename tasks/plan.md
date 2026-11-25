@@ -34,7 +34,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 ### Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
 - [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass
-- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch *(chờ `/overlay` UI từ Chương)*
+- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch *(chờ `/overlay` UI từ Chương)*
 - [ ] Review với Khang trước khi qua Phase 2
 
 ### Phase 2: Downloads & Zalo Received Files Guard (`US-29`)
@@ -47,7 +47,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 - [ ] Review với Khang trước khi qua Phase 3
 
 ### Phase 3: Zalo/WhatsApp `Alt+Q` Region Capture (`US-28`)
-- [ ] Task 6: Register global shortcut `Alt+Q` and transparent snip capture window returning cropped PNG `base64` *(đã xong phần Rust `snip_capture.rs` & global shortcut `Alt+Q`; chờ `SnipView.tsx` ở `apps/web` từ Chương)*
+- [x] Task 6: Register global shortcut `Alt+Q` and transparent snip capture window returning cropped PNG `base64` *(đã xong phần Rust `snip_capture.rs` & `SnipView.tsx` ở `apps/web`)*
 - [ ] Task 7: Wire `Alt+Q` capture to `POST /api/v1/scans` (`CHAT_IMAGE`) and display Vision result in Overlay/Toast *(đã xong IPC `complete_snip_capture` gửi `POST /api/v1/scans` phía Rust; chờ `SnipView.tsx` & `OverlayView.tsx` từ Chương)*
 
 ### Checkpoint 3: After Tasks 6–7

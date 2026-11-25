@@ -11,6 +11,7 @@ import { MonitorView } from "./views/MonitorView.js";
 import { OverlayView } from "./views/OverlayView.js";
 import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
 import { SettingsView } from "./views/SettingsView.js";
+import { SnipView } from "./views/SnipView.js";
 import { ToastView } from "./views/ToastView.js";
 
 const API_BASE_URL =
@@ -37,6 +38,9 @@ export function App() {
   }
   if (hashRoute.startsWith("#/toast")) {
     return <ToastView />;
+  }
+  if (hashRoute.startsWith("#/snip")) {
+    return <SnipView />;
   }
 
   return <MainShell />;
