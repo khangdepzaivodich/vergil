@@ -8,23 +8,14 @@
   <body class="bg-white text-zinc-900 antialiased selection:bg-zinc-900 selection:text-white">
     <div id="root"></div>
     <script>
-      if (window.location.hash.startsWith("#/snip")) {
+      if (
+        window.location.hash.startsWith("#/snip-intro") ||
+        window.location.hash.startsWith("#/snip")
+      ) {
         document.body.classList.remove("bg-white", "text-zinc-900");
         document.body.style.backgroundColor = "transparent";
         document.body.style.color = "#f8fafc";
         document.body.style.margin = "0";
-        var root = document.getElementById("root");
-        if (root) {
-          root.innerHTML =
-            '<div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:transparent;font-family:Segoe UI,system-ui,sans-serif;">' +
-            '<div style="display:flex;align-items:center;gap:10px;padding:10px 18px;border-radius:16px;background:rgba(10,10,12,0.94);border:1px solid rgba(255,255,255,0.2);box-shadow:0 12px 32px rgba(0,0,0,0.5);">' +
-            '<div style="width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;">' +
-            '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>' +
-            "</div>" +
-            '<span style="font-size:13px;font-weight:600;color:#ffffff;">Vergil Snip</span>' +
-            "</div>" +
-            "</div>";
-        }
       }
     </script>
     <script type="module" src="/src/main.tsx"></script>

@@ -10,10 +10,10 @@ pub mod window_manager;
 
 use browser_watcher::spawn_browser_watcher;
 use commands::{
-    get_active_browser, get_monthly_stats, get_pending_alert, get_protection_status,
-    get_recent_activity, list_local_history, resolve_alert, set_protection_enabled,
-    set_protection_mode, show_main_window, submit_feedback, trigger_manual_scan,
-    DesktopRuntimeState,
+    dismiss_scan_error, get_active_browser, get_monthly_stats, get_pending_alert,
+    get_pending_scan_error, get_protection_status, get_recent_activity, list_local_history,
+    open_providers_window, resolve_alert, set_protection_enabled, set_protection_mode,
+    show_main_window, submit_feedback, trigger_manual_scan, DesktopRuntimeState,
 };
 use snip_capture::{
     cancel_snip_capture, complete_snip_capture, get_snip_preview, get_snip_shortcut,
@@ -183,6 +183,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
+            if window.label() == snip_capture::SNIP_WINDOW_LABEL
+                || window.label() == snip_capture::SNIP_INTRO_WINDOW_LABEL
+            {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !is_quitting_window.load(std::sync::atomic::Ordering::Relaxed) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
@@ -213,6 +224,9 @@ pub fn run() {
             get_active_browser,
             get_recent_activity,
             get_pending_alert,
+            get_pending_scan_error,
+            dismiss_scan_error,
+            open_providers_window,
             trigger_manual_scan,
             resolve_alert,
             show_main_window,

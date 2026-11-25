@@ -1,4 +1,4 @@
-use crate::commands::{DesktopRuntimeState, PendingAlert};
+use crate::commands::{DesktopRuntimeState, PendingAlert, ScanErrorEvent};
 use shared_contract::{ProtectionMode, RecommendedAction, RiskLevel, ScanReport};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -117,6 +117,37 @@ pub fn present_scan_alert(
     }
 
     presentation
+}
+
+pub fn present_manual_scan_result(
+    app: &AppHandle,
+    state: &DesktopRuntimeState,
+    report: &ScanReport,
+) -> AlertPresentation {
+    let presentation = present_scan_alert(app, state, report, None, None);
+    if presentation != AlertPresentation::None {
+        return presentation;
+    }
+
+    state.set_pending_alert(Some(PendingAlert {
+        report: report.clone(),
+        target_hwnd: None,
+        host: None,
+    }));
+    let _ = app.emit("vergil://alert-updated", report);
+    open_or_show_toast(app);
+    AlertPresentation::Toast
+}
+
+pub fn present_scan_error(app: &AppHandle, state: &DesktopRuntimeState, error: &ScanErrorEvent) {
+    state.set_pending_alert(None);
+    state.set_pending_scan_error(Some(error.clone()));
+    let _ = app.emit("vergil://scan-error", error);
+
+    if let Some(overlay) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        let _ = overlay.close();
+    }
+    open_or_show_toast(app);
 }
 
 fn open_or_show_overlay(app: &AppHandle) {

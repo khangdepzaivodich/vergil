@@ -217,3 +217,64 @@ fn fusion_policy_applies_whitelist_cap_and_double_extension_floor() {
     assert_eq!(file_out.recommended_action, RecommendedAction::OverlayBlock);
     assert!(file_out.risk_score >= 90);
 }
+
+struct FailingVisualAgent;
+
+#[async_trait]
+impl ScamAgent for FailingVisualAgent {
+    fn kind(&self) -> AgentKind {
+        AgentKind::FormVisual
+    }
+
+    async fn analyze(&self, _ctx: &AgentContext<'_>) -> Result<AgentFinding, HarnessError> {
+        Err(HarnessError::Provider {
+            retryable: false,
+            message: "CLI harness provider does not support raw base64 image attachments"
+                .to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn orchestrator_propagates_form_visual_error_for_image_only_chat_scan() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        Arc::new(DelayedAgent {
+            kind: AgentKind::Domain,
+            delay: Duration::from_millis(5),
+            score: 0,
+            confidence: 0.0,
+            signals: Vec::new(),
+            summary_vi: "Không có URL.".to_owned(),
+        }),
+        Arc::new(DelayedAgent {
+            kind: AgentKind::ContentChat,
+            delay: Duration::from_millis(5),
+            score: 0,
+            confidence: 0.0,
+            signals: Vec::new(),
+            summary_vi: "Không có văn bản.".to_owned(),
+        }),
+        Arc::new(FailingVisualAgent),
+    ];
+
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+
+    let image_req = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::ChatImage,
+        input: ScanInput::Chat {
+            text: None,
+            extracted_urls: Vec::new(),
+            image_base64: Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".to_owned()),
+            source_app: Some("Zalo PC".to_owned()),
+        },
+        client_latency_ms: None,
+    };
+
+    let err = orchestrator.analyze(&image_req).await;
+    assert!(
+        matches!(err, Err(HarnessError::Provider { .. })),
+        "image-only CHAT_IMAGE scan must not mask FormVisual failure as LOW risk, got {err:?}"
+    );
+}

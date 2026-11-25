@@ -34,42 +34,55 @@ export function SnipView() {
   const [imageReady, setImageReady] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const submittingRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const loadingPreviewRef = useRef(false);
+
+  const handleCancel = useCallback(async () => {
+    setPreviewSrc(null);
+    setImageReady(false);
+    setDragStart(null);
+    setDragCurrent(null);
+    if (inDesktop) {
+      await invoke("cancel_snip_capture").catch(() => {});
+    }
+  }, [inDesktop]);
 
   const loadPreview = useCallback(async () => {
-    if (!inDesktop) return;
+    if (!inDesktop || loadingPreviewRef.current) return;
+    loadingPreviewRef.current = true;
     setImageReady(false);
     try {
       const b64 = await invoke<string>("get_snip_preview");
       setPreviewSrc(`data:image/jpeg;base64,${b64}`);
     } catch {
       setPreviewSrc(null);
+    } finally {
+      loadingPreviewRef.current = false;
     }
   }, [inDesktop]);
 
   useEffect(() => {
     void loadPreview();
     if (!inDesktop) return;
-    const unlistenPromise = listen("vergil://snip-started", () => {
-      submittingRef.current = false;
-      setSubmitting(false);
-      setDragStart(null);
-      setDragCurrent(null);
-      setErrorMsg(null);
-      void loadPreview();
-    });
+    const unlistenPromise = listen<string | null>(
+      "vergil://snip-started",
+      (event) => {
+        setSubmitting(false);
+        setDragStart(null);
+        setDragCurrent(null);
+        setErrorMsg(null);
+        setImageReady(false);
+        if (typeof event.payload === "string" && event.payload.length > 0) {
+          setPreviewSrc(`data:image/jpeg;base64,${event.payload}`);
+        } else {
+          void loadPreview();
+        }
+      },
+    );
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
     };
   }, [inDesktop, loadPreview]);
-
-  const handleCancel = useCallback(async () => {
-    if (submittingRef.current) return;
-    setPreviewSrc(null);
-    if (inDesktop) {
-      await invoke("cancel_snip_capture").catch(() => {});
-    }
-  }, [inDesktop]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -78,8 +91,8 @@ export function SnipView() {
         void handleCancel();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [handleCancel]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -108,7 +121,6 @@ export function SnipView() {
 
     if (!inDesktop) return;
 
-    submittingRef.current = true;
     setSubmitting(true);
     setPreviewSrc(null);
     try {
@@ -123,7 +135,6 @@ export function SnipView() {
         err instanceof Error ? err.message : "Không thể chụp vùng màn hình.",
       );
     } finally {
-      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -133,10 +144,16 @@ export function SnipView() {
 
   return (
     <div
-      className="fixed inset-0 select-none cursor-crosshair bg-transparent overflow-hidden"
+      ref={rootRef}
+      tabIndex={-1}
+      className="fixed inset-0 select-none cursor-crosshair bg-transparent overflow-hidden outline-none"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={() => void handleMouseUp()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void handleCancel();
+      }}
     >
       {!imageReady && (
         <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center bg-transparent">
@@ -156,15 +173,25 @@ export function SnipView() {
           src={previewSrc}
           alt=""
           draggable={false}
-          onLoad={() => {
-            setImageReady(true);
-            if (inDesktop) {
-              requestAnimationFrame(() => {
-                void invoke("show_snip_window").catch(() => {});
-              });
-            }
+          onLoad={(e) => {
+            const imgEl = e.currentTarget;
+            void (async () => {
+              if (typeof imgEl.decode === "function") {
+                await imgEl.decode().catch(() => {});
+              }
+              setImageReady(true);
+              rootRef.current?.focus();
+              if (inDesktop) {
+                await invoke("show_snip_window").catch(() => {
+                  void handleCancel();
+                });
+              }
+            })();
           }}
-          className={`pointer-events-none fixed inset-0 h-full w-full object-fill brightness-60 transition-opacity duration-150 ${
+          onError={() => {
+            void handleCancel();
+          }}
+          className={`pointer-events-none fixed inset-0 h-full w-full object-fill brightness-60 ${
             imageReady ? "opacity-100" : "opacity-0"
           }`}
         />
@@ -176,13 +203,12 @@ export function SnipView() {
         <span>
           {submitting
             ? "Đang phân tích ảnh chụp..."
-            : "Kéo chọn vùng khung chat hoặc ảnh bill • Nhấn Esc để hủy"}
+            : "Kéo chọn vùng khung chat hoặc ảnh bill • Nhấn Esc hoặc chuột phải để hủy"}
         </span>
         <button
           type="button"
           onClick={() => void handleCancel()}
-          disabled={submitting}
-          className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs hover:bg-white/25 transition-colors disabled:opacity-50"
+          className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs hover:bg-white/25 transition-colors"
         >
           Hủy
         </button>

@@ -1,7 +1,7 @@
 use crate::local_store::LocalStore;
 use shared_contract::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, FeedbackRequest,
-    FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus,
+    FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus, ScanChannel,
     ScanHistoryQuery, ScanReport, ScanRequest,
 };
 use std::collections::{HashMap, VecDeque};
@@ -21,6 +21,14 @@ pub struct PendingAlert {
     pub host: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanErrorEvent {
+    pub channel: ScanChannel,
+    pub target_preview: String,
+    pub message: String,
+}
+
 pub struct DesktopRuntimeState {
     client_id: Uuid,
     status: Mutex<ProtectionStatus>,
@@ -29,6 +37,7 @@ pub struct DesktopRuntimeState {
     temp_allowed_hosts: Mutex<HashMap<String, Instant>>,
     blocked_hosts: Mutex<HashMap<String, ScanReport>>,
     pending_alert: Mutex<Option<PendingAlert>>,
+    pending_scan_error: Mutex<Option<ScanErrorEvent>>,
     local_store: Option<Arc<LocalStore>>,
     backend_base_url: String,
     http: reqwest::Client,
@@ -61,6 +70,7 @@ impl Default for DesktopRuntimeState {
             temp_allowed_hosts: Mutex::new(HashMap::new()),
             blocked_hosts: Mutex::new(HashMap::new()),
             pending_alert: Mutex::new(None),
+            pending_scan_error: Mutex::new(None),
             local_store,
             backend_base_url,
             http,
@@ -139,6 +149,9 @@ impl DesktopRuntimeState {
     }
 
     pub fn set_pending_alert(&self, alert: Option<PendingAlert>) {
+        if alert.is_some() {
+            self.set_pending_scan_error(None);
+        }
         if let Ok(mut guard) = self.pending_alert.lock() {
             *guard = alert;
         }
@@ -150,6 +163,20 @@ impl DesktopRuntimeState {
             return None;
         };
         guard.as_ref().map(|a| a.report.clone())
+    }
+
+    pub fn set_pending_scan_error(&self, err: Option<ScanErrorEvent>) {
+        if let Ok(mut guard) = self.pending_scan_error.lock() {
+            *guard = err;
+        }
+    }
+
+    #[must_use]
+    pub fn pending_scan_error(&self) -> Option<ScanErrorEvent> {
+        self.pending_scan_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     #[must_use]
@@ -375,6 +402,35 @@ pub fn get_pending_alert(
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<Option<ScanReport>, String> {
     Ok(state.pending_alert_report())
+}
+
+#[tauri::command]
+pub fn get_pending_scan_error(
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<Option<ScanErrorEvent>, String> {
+    Ok(state.pending_scan_error())
+}
+
+#[tauri::command]
+pub fn dismiss_scan_error(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<(), String> {
+    state.set_pending_scan_error(None);
+    crate::window_manager::close_alert_windows(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_providers_window(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<(), String> {
+    state.set_pending_scan_error(None);
+    crate::window_manager::close_alert_windows(&app);
+    show_main_window(app.clone());
+    let _ = app.emit("vergil://navigate-tab", "providers");
+    Ok(())
 }
 
 #[tauri::command]
@@ -617,5 +673,27 @@ mod tests {
         assert!(state.pending_alert_report().is_none());
         assert!(state.blocked_report_for_host("example.org").is_none());
         assert!(!state.is_host_temporarily_allowed("example.org"));
+    }
+
+    #[test]
+    fn pending_alert_and_pending_scan_error_are_mutually_exclusive() {
+        use super::ScanErrorEvent;
+        let state = DesktopRuntimeState::default();
+        let err_evt = ScanErrorEvent {
+            channel: ScanChannel::ChatImage,
+            target_preview: "[Ảnh chụp đoạn chat]".to_owned(),
+            message: "Vision LLM chưa được cấu hình.".to_owned(),
+        };
+        state.set_pending_scan_error(Some(err_evt.clone()));
+        assert_eq!(state.pending_scan_error(), Some(err_evt));
+
+        let scan_id = Uuid::new_v4();
+        state.set_pending_alert(Some(PendingAlert {
+            report: sample_report(scan_id),
+            target_hwnd: None,
+            host: None,
+        }));
+        assert!(state.pending_scan_error().is_none());
+        assert!(state.pending_alert_report().is_some());
     }
 }

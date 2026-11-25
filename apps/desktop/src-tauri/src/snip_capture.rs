@@ -1,29 +1,33 @@
-use crate::commands::DesktopRuntimeState;
+use crate::commands::{DesktopRuntimeState, ScanErrorEvent};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use shared_contract::{
     build_safe_preview, ScanChannel, ScanInput, ScanReport, ScanRequest, ScanStartedEvent,
 };
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, Manager, State, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
+    WebviewWindowBuilder,
 };
 use uuid::Uuid;
 
 pub const SNIP_WINDOW_LABEL: &str = "snip";
+pub const SNIP_INTRO_WINDOW_LABEL: &str = "snip-intro";
 pub const SNIP_SHORTCUT: &str = "Alt+Q";
 
 const SNIP_ROUTE: &str = "index.html#/snip";
 const MAX_SNIP_BASE64_LEN: usize = 6_500_000;
 const MIN_SNIP_PX: u32 = 8;
-const OFFSCREEN_POS: f64 = -30_000.0;
+const PREVIEW_JPEG_QUALITY: u8 = 75;
+const SNIP_INTRO_WIDTH: f64 = 248.0;
+const SNIP_INTRO_HEIGHT: f64 = 76.0;
 
-static SNIP_SEQ: AtomicU64 = AtomicU64::new(0);
-static CURRENT_LABEL: Mutex<String> = Mutex::new(String::new());
+static ESCAPE_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct SnipScreenBuffer {
     pub width: u32,
@@ -366,6 +370,14 @@ pub fn set_snip_shortcut(
 }
 
 pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
+    if is_snip_window_open(app) {
+        if let Some(snip_state) = app.try_state::<Arc<SnipState>>() {
+            let _ = snip_state.take_buffer();
+        }
+        close_snip_window(app);
+        return Ok(());
+    }
+
     if let Some(runtime) = app.try_state::<Arc<DesktopRuntimeState>>() {
         if !runtime.is_protection_enabled() {
             return Err("Bảo vệ đang tạm dừng".to_owned());
@@ -399,6 +411,15 @@ pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
     let logical_w = f64::from(img_w) / scale_factor;
     let logical_h = f64::from(img_h) / scale_factor;
 
+    // Show the lightweight camera intro HUD immediately after BitBlt capture so it never
+    // appears inside the captured screenshot while giving instant feedback during JPEG/WebView prep.
+    show_snip_intro(app, logical_x, logical_y, logical_w, logical_h);
+    register_temp_escape_shortcut(app);
+
+    let preview_b64 = encode_preview_jpeg_base64(&rgba, img_w, img_h).inspect_err(|_| {
+        close_snip_window(app);
+    })?;
+
     let snip_state = app
         .try_state::<Arc<SnipState>>()
         .ok_or_else(|| "SnipState is not managed".to_owned())?;
@@ -412,39 +433,84 @@ pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
         logical_y,
     });
 
-    open_or_show_snip_window(app, logical_x, logical_y, logical_w, logical_h)?;
-    let _ = app.emit("vergil://snip-started", ());
+    if let Err(err) = ensure_snip_window_ready(app, logical_x, logical_y, logical_w, logical_h) {
+        let _ = snip_state.take_buffer();
+        close_snip_window(app);
+        return Err(err);
+    }
+    let _ = app.emit_to(SNIP_WINDOW_LABEL, "vergil://snip-started", preview_b64);
     Ok(())
 }
 
-fn open_or_show_snip_window(
+fn is_snip_window_open(app: &AppHandle) -> bool {
+    app.get_webview_window(SNIP_WINDOW_LABEL)
+        .is_some_and(|win| win.is_visible().unwrap_or(false))
+        || app
+            .get_webview_window(SNIP_INTRO_WINDOW_LABEL)
+            .is_some_and(|win| win.is_visible().unwrap_or(false))
+}
+
+fn show_snip_intro(
+    app: &AppHandle,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+) {
+    let intro_x = logical_x + ((logical_w - SNIP_INTRO_WIDTH) / 2.0).max(0.0);
+    let intro_y = logical_y + ((logical_h - SNIP_INTRO_HEIGHT) / 2.0).max(0.0);
+    if let Some(win) = app.get_webview_window(SNIP_INTRO_WINDOW_LABEL) {
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.set_position(LogicalPosition::new(intro_x, intro_y));
+        let _ = win.set_always_on_top(true);
+        let _ = win.show();
+    }
+}
+
+fn hide_snip_intro(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(SNIP_INTRO_WINDOW_LABEL) {
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.hide();
+    }
+}
+
+fn encode_preview_jpeg_base64(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| "Invalid RGBA image dimensions".to_owned())?;
+    let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut buf = Vec::with_capacity((width as usize * height as usize) / 4);
+    let encoder = JpegEncoder::new_with_quality(&mut buf, PREVIEW_JPEG_QUALITY);
+    rgb.write_with_encoder(encoder)
+        .map_err(|e| format!("Failed encoding preview JPEG: {e}"))?;
+    Ok(BASE64_STANDARD.encode(buf))
+}
+
+fn ensure_snip_window_ready(
     app: &AppHandle,
     logical_x: f64,
     logical_y: f64,
     logical_w: f64,
     logical_h: f64,
 ) -> Result<(), String> {
-    close_snip_window(app);
-
-    let label = format!(
-        "{SNIP_WINDOW_LABEL}-{}",
-        SNIP_SEQ.fetch_add(1, Ordering::SeqCst)
-    );
-    if let Ok(mut guard) = CURRENT_LABEL.lock() {
-        label.clone_into(&mut guard);
+    if let Some(win) = app.get_webview_window(SNIP_WINDOW_LABEL) {
+        let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
+        let _ = win.set_size(LogicalSize::new(logical_w, logical_h));
+        return Ok(());
     }
 
     let win = WebviewWindowBuilder::new(
         app,
-        label.as_str(),
+        SNIP_WINDOW_LABEL,
         WebviewUrl::App(PathBuf::from(SNIP_ROUTE)),
     )
     .title("Chụp vùng kiểm tra — Vergil")
-    .position(OFFSCREEN_POS, OFFSCREEN_POS)
+    .position(logical_x, logical_y)
     .inner_size(logical_w, logical_h)
+    .visible(false)
     .always_on_top(true)
     .decorations(false)
-    .transparent(true)
+    .transparent(false)
     .shadow(false)
     .resizable(false)
     .skip_taskbar(true)
@@ -452,32 +518,51 @@ fn open_or_show_snip_window(
     .build()
     .map_err(|e| format!("Failed to open snip window: {e}"))?;
     drop(win);
-
-    // Safety net: if the page never reports ready, still place the window on screen.
-    let fallback_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(3000));
-        if current_snip_label() == label {
-            place_snip_window(&fallback_app, logical_x, logical_y);
-        }
-    });
     Ok(())
 }
 
-fn current_snip_label() -> String {
-    CURRENT_LABEL
-        .lock()
-        .map(|guard| guard.clone())
-        .unwrap_or_default()
+fn register_temp_escape_shortcut(app: &AppHandle) {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+        if ESCAPE_HOOK_ACTIVE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if app
+            .global_shortcut()
+            .on_shortcut("Escape", |app_handle, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    let cloned = app_handle.clone();
+                    std::thread::spawn(move || {
+                        if let Some(snip_state) = cloned.try_state::<Arc<SnipState>>() {
+                            let _ = snip_state.take_buffer();
+                        }
+                        close_snip_window(&cloned);
+                    });
+                }
+            })
+            .is_err()
+        {
+            ESCAPE_HOOK_ACTIVE.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn unregister_temp_escape_shortcut(app: &AppHandle) {
+    #[cfg(desktop)]
+    if ESCAPE_HOOK_ACTIVE.swap(false, Ordering::SeqCst) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        let _ = app.global_shortcut().unregister("Escape");
+    }
 }
 
 fn close_snip_window(app: &AppHandle) {
-    let label = current_snip_label();
-    if label.is_empty() {
-        return;
-    }
-    if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.close();
+    unregister_temp_escape_shortcut(app);
+    hide_snip_intro(app);
+    if let Some(win) = app.get_webview_window(SNIP_WINDOW_LABEL) {
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.hide();
     }
 }
 
@@ -494,50 +579,84 @@ pub async fn get_snip_preview(snip_state: State<'_, Arc<SnipState>>) -> Result<S
         (buf.rgba.clone(), buf.width, buf.height)
     };
 
-    tokio::task::spawn_blocking(move || {
-        let img = RgbaImage::from_raw(width, height, rgba)
-            .ok_or_else(|| "Invalid RGBA image dimensions".to_owned())?;
-        let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
-        let mut buf = Cursor::new(Vec::new());
-        DynamicImage::ImageRgb8(rgb)
-            .write_to(&mut buf, ImageFormat::Jpeg)
-            .map_err(|e| format!("Failed encoding preview JPEG: {e}"))?;
-        Ok(BASE64_STANDARD.encode(buf.into_inner()))
-    })
-    .await
-    .map_err(|e| format!("Failed joining preview encoder task: {e}"))?
+    tokio::task::spawn_blocking(move || encode_preview_jpeg_base64(&rgba, width, height))
+        .await
+        .map_err(|e| format!("Failed joining preview encoder task: {e}"))?
 }
 
-fn place_snip_window(app: &AppHandle, logical_x: f64, logical_y: f64) {
-    if let Some(win) = app.get_webview_window(&current_snip_label()) {
+fn place_snip_window(
+    app: &AppHandle,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+) {
+    if let Some(win) = app.get_webview_window(SNIP_WINDOW_LABEL) {
+        let _ = win.set_ignore_cursor_events(false);
         let _ = win.set_position(LogicalPosition::new(logical_x, logical_y));
-        let _ = win.set_focus();
+        let _ = win.set_size(LogicalSize::new(logical_w, logical_h));
+        let _ = win.set_always_on_top(true);
+        let _ = win.show();
+        hide_snip_intro(app);
+        register_temp_escape_shortcut(app);
+
+        // Only transfer foreground focus when this process already owns foreground,
+        // avoiding Windows 11 SetForegroundWindow rejection & red taskbar flashing.
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = win.hwnd() {
+            use std::ffi::c_void;
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetForegroundWindow() -> *mut c_void;
+                fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+                fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+            }
+            unsafe {
+                let fg = GetForegroundWindow();
+                if !fg.is_null() {
+                    let mut fg_pid: u32 = 0;
+                    GetWindowThreadProcessId(fg, &mut fg_pid);
+                    if fg_pid == std::process::id() {
+                        let _ = SetForegroundWindow(hwnd.0);
+                    }
+                }
+            }
+        }
     }
 }
 
 #[tauri::command]
-pub fn show_snip_window(
+pub async fn show_snip_window(
     app: AppHandle,
     snip_state: State<'_, Arc<SnipState>>,
 ) -> Result<(), String> {
-    let origin = snip_state
-        .buffer
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|b| (b.logical_x, b.logical_y)));
-    if let Some((x, y)) = origin {
-        place_snip_window(&app, x, y);
+    let bounds = snip_state.buffer.lock().ok().and_then(|guard| {
+        guard.as_ref().map(|b| {
+            (
+                b.logical_x,
+                b.logical_y,
+                f64::from(b.width) / b.scale_factor,
+                f64::from(b.height) / b.scale_factor,
+            )
+        })
+    });
+    if let Some((x, y, w, h)) = bounds {
+        place_snip_window(&app, x, y, w, h);
+    } else {
+        close_snip_window(&app);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn start_manual_snip(app: AppHandle) -> Result<(), String> {
-    start_snip_session(&app)
+pub async fn start_manual_snip(app: AppHandle) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || start_snip_session(&app))
+        .await
+        .map_err(|e| format!("Failed starting snip session: {e}"))?
 }
 
 #[tauri::command]
-pub fn cancel_snip_capture(
+pub async fn cancel_snip_capture(
     app: AppHandle,
     snip_state: State<'_, Arc<SnipState>>,
 ) -> Result<(), String> {
@@ -557,9 +676,11 @@ pub async fn complete_snip_capture(
     snip_state: State<'_, Arc<SnipState>>,
 ) -> Result<ScanReport, String> {
     close_snip_window(&app);
-    let buffer = snip_state
-        .take_buffer()
-        .ok_or_else(|| "Không có ảnh màn hình đang chờ cắt".to_owned())?;
+    let buffer = snip_state.take_buffer().ok_or_else(|| {
+        let msg = "Không có ảnh màn hình đang chờ cắt".to_owned();
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        msg
+    })?;
 
     let rect = compute_physical_crop_rect(
         x,
@@ -570,13 +691,28 @@ pub async fn complete_snip_capture(
         buffer.width,
         buffer.height,
     )
-    .ok_or_else(|| "Vùng chọn quá nhỏ hoặc không hợp lệ".to_owned())?;
+    .ok_or_else(|| {
+        let msg = "Vùng chọn quá nhỏ hoặc không hợp lệ".to_owned();
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        msg
+    })?;
 
-    let b64 = tokio::task::spawn_blocking(move || {
+    let b64 = match tokio::task::spawn_blocking(move || {
         encode_cropped_rgba_to_base64(&buffer.rgba, buffer.width, buffer.height, rect)
     })
     .await
-    .map_err(|e| format!("Failed joining image encoder task: {e}"))??;
+    {
+        Ok(Ok(encoded)) => encoded,
+        Ok(Err(err)) => {
+            emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &err);
+            return Err(err);
+        }
+        Err(err) => {
+            let msg = format!("Không thể xử lý ảnh chụp: {err}");
+            emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+            return Err(msg);
+        }
+    };
 
     let scan_req = ScanRequest {
         client_id: Some(runtime_state.client_id()),
@@ -590,9 +726,11 @@ pub async fn complete_snip_capture(
         client_latency_ms: None,
     };
 
-    scan_req
-        .validate()
-        .map_err(|violations| format!("Invalid snip scan request: {violations:?}"))?;
+    if let Err(violations) = scan_req.validate() {
+        let msg = format!("Dữ liệu ảnh chụp không hợp lệ: {violations:?}");
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        return Err(msg);
+    }
 
     let started_evt = ScanStartedEvent {
         scan_id: Uuid::new_v4(),
@@ -606,14 +744,64 @@ pub async fn complete_snip_capture(
             runtime_state.set_backend_connected(true);
             runtime_state.record_local_scan(&report);
             let _ = app.emit("vergil://scan-completed", &report);
-            crate::window_manager::present_scan_alert(&app, &runtime_state, &report, None, None);
+            crate::window_manager::present_manual_scan_result(&app, &runtime_state, &report);
             Ok(report)
         }
         Err(err) => {
-            runtime_state.set_backend_connected(false);
-            let _ = app.emit("vergil://scan-error", &err);
+            emit_snip_error(&app, &runtime_state, &started_evt.target_preview, &err);
             Err(err)
         }
+    }
+}
+
+fn emit_snip_error(
+    app: &AppHandle,
+    runtime_state: &DesktopRuntimeState,
+    target_preview: &str,
+    message: &str,
+) {
+    let evt = ScanErrorEvent {
+        channel: ScanChannel::ChatImage,
+        target_preview: target_preview.to_owned(),
+        message: message.to_owned(),
+    };
+    crate::window_manager::present_scan_error(app, runtime_state, &evt);
+}
+
+#[derive(serde::Deserialize)]
+struct ApiErrorBody {
+    error: ApiErrorDetail,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiErrorDetail {
+    message: String,
+}
+
+pub fn format_vision_scan_error(status: Option<u16>, raw_detail: &str) -> String {
+    let extracted = serde_json::from_str::<ApiErrorBody>(raw_detail)
+        .map(|parsed| parsed.error.message)
+        .unwrap_or_else(|_| raw_detail.trim().to_owned());
+    let lower = extracted.to_ascii_lowercase();
+
+    if lower.contains("does not support raw base64 image") {
+        return "Provider CLI hiện tại chưa hỗ trợ phân tích ảnh trực tiếp. Vui lòng mở Kết nối AI để chọn OpenAI-Compatible API (Vision Model).".to_owned();
+    }
+    if lower.contains("not configured")
+        || lower.contains("must be configured")
+        || lower.contains("api key")
+    {
+        return "Vision LLM chưa được cấu hình. Vui lòng mở Kết nối AI để thiết lập API key và Vision Model.".to_owned();
+    }
+    if extracted.is_empty() {
+        return match status {
+            Some(code) => format!("Không thể phân tích ảnh chụp (HTTP {code}). Vui lòng kiểm tra cấu hình trong Kết nối AI."),
+            None => "Không thể kết nối tới backend để phân tích ảnh chụp.".to_owned(),
+        };
+    }
+    match status {
+        Some(code) => format!("Phân tích ảnh thất bại (HTTP {code}): {extracted}"),
+        None => extracted,
     }
 }
 
@@ -630,24 +818,29 @@ async fn post_image_scan(
         .json(req)
         .send()
         .await
-        .map_err(|e| format!("Vision scan request failed: {e}"))?;
+        .map_err(|e| {
+            state.set_backend_connected(false);
+            format_vision_scan_error(None, &format!("Không thể kết nối máy chủ phân tích: {e}"))
+        })?;
 
     if !resp.status().is_success() {
+        state.set_backend_connected(true);
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("Vision scan HTTP {status}: {detail}"));
+        return Err(format_vision_scan_error(Some(status), &detail));
     }
 
+    state.set_backend_connected(true);
     resp.json::<ScanReport>()
         .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))
+        .map_err(|e| format!("Không thể đọc kết quả phân tích từ backend: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_physical_crop_rect, encode_cropped_rgba_to_base64, normalize_shortcut,
-        PhysicalCropRect, MAX_SNIP_BASE64_LEN,
+        compute_physical_crop_rect, encode_cropped_rgba_to_base64, format_vision_scan_error,
+        normalize_shortcut, PhysicalCropRect, MAX_SNIP_BASE64_LEN,
     };
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use base64::Engine;
@@ -738,5 +931,22 @@ mod tests {
         assert!(normalize_shortcut("Ctrl+Escape").is_err());
         assert!(normalize_shortcut("Ctrl+Alt").is_err());
         assert!(normalize_shortcut("Ctrl+A+B").is_err());
+    }
+
+    #[test]
+    fn formats_vision_scan_errors_honestly_for_ui() {
+        let cli_json = r#"{"error":{"code":"SERVICE_UNAVAILABLE","message":"AI provider failed: CLI harness provider does not support raw base64 image attachments","requestId":"00000000-0000-0000-0000-000000000000"}}"#;
+        let cli_msg = format_vision_scan_error(Some(503), cli_json);
+        assert!(cli_msg.contains("Kết nối AI"));
+        assert!(cli_msg.contains("OpenAI-Compatible API"));
+
+        let uncfg_json = r#"{"error":{"code":"SERVICE_UNAVAILABLE","message":"AI provider is not configured: OPENAI_COMPAT_BASE_URL and OPENAI_COMPAT_MODEL must be configured","requestId":"00000000-0000-0000-0000-000000000000"}}"#;
+        let uncfg_msg = format_vision_scan_error(Some(503), uncfg_json);
+        assert!(uncfg_msg.contains("Vision LLM chưa được cấu hình"));
+        assert!(uncfg_msg.contains("Kết nối AI"));
+
+        let other_msg = format_vision_scan_error(Some(502), "upstream gateway error");
+        assert!(other_msg.contains("HTTP 502"));
+        assert!(other_msg.contains("upstream gateway error"));
     }
 }

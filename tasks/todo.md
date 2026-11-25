@@ -62,13 +62,13 @@
 **Description:** Bổ sung định tuyến gọn nhẹ trong `apps/web` cho `/overlay` và `/toast` theo đúng Light Theme chuẩn native desktop: hiển thị `RiskBadge`, giải thích tiếng Việt, bằng chứng, 1–2 câu hỏi tự kiểm chứng và 3 nút hành động (`Đóng trang & Chặn`, `Sao chép hỏi người thân`, `Vẫn tiếp tục`).
 
 **Acceptance criteria:**
-- [ ] Tuyến `/overlay` render đầy đủ `RiskBadge`, `headlineVi`, `explanationVi`, `reasonsVi`, `verifyQuestions` và 3 nút hành động gắn IPC `resolve_alert`.
-- [ ] Tuyến `/toast` render thẻ cảnh báo gọn có nút đóng và mở chi tiết trên cửa sổ chính.
+- [x] Tuyến `/overlay` render đầy đủ `RiskBadge`, `headlineVi`, `explanationVi`, `reasonsVi`, `verifyQuestions` và 3 nút hành động gắn IPC `resolve_alert`.
+- [x] Tuyến `/toast` render thẻ cảnh báo gọn có nút đóng và mở chi tiết trên cửa sổ chính.
 - [ ] Có unit tests bằng Vitest kiểm chứng render đủ 4 mức `RiskLevel` và gọi đúng `resolveAlert` / copy clipboard.
 
 **Verification:**
-- [ ] Lint & typecheck pass: `pnpm run lint && pnpm run typecheck`
-- [ ] Build pass: `pnpm run build:web`
+- [x] Lint & typecheck pass: `pnpm run lint && pnpm run typecheck`
+- [x] Build pass: `pnpm run build:web`
 - [ ] Manual check: Mở `http://localhost:5173/#/overlay` và kích hoạt qua Tauri Desktop thật.
 
 **Dependencies:** Task 2
@@ -85,7 +85,7 @@
 ## Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` pass 0 warning
 - [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass 100%
-- [ ] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ *(chờ `/overlay` UI từ Chương)*
+- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ *(chờ `/overlay` UI từ Chương)*
 - [ ] Review với Khang trước khi sang Phase 2
 
 ---
@@ -179,8 +179,8 @@
 
 **Acceptance criteria:**
 - [x] Hoàn tất khoanh vùng bằng `Alt+Q` tự động gọi `POST /api/v1/scans` và phát `vergil://scan-started` / `vergil://scan-completed`.
-- [ ] Nếu Vision LLM chưa cấu hình hoặc trả lỗi, hiển thị thông báo lỗi trung thực kèm nút mở **Kết nối AI** (không bịa kết quả). *(chờ UI từ Chương)*
-- [ ] Nếu phát hiện rủi ro `HIGH`/`CRITICAL`, bật cửa sổ Overlay với giải thích và 1–2 câu hỏi kiểm chứng. *(chờ `OverlayView.tsx` từ Chương)*
+- [x] Nếu Vision LLM chưa cấu hình hoặc trả lỗi, hiển thị thông báo lỗi trung thực kèm nút mở **Kết nối AI** (không bịa kết quả).
+- [x] Nếu phát hiện rủi ro `HIGH`/`CRITICAL`, bật cửa sổ Overlay với giải thích và 1–2 câu hỏi kiểm chứng.
 
 **Verification:**
 - [x] Lint & test pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && pnpm run lint && pnpm run typecheck`

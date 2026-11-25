@@ -6,7 +6,8 @@ use crate::guardrails::validate_agent_finding_bounds;
 use chrono::Utc;
 use metrics::{counter, histogram};
 use shared_contract::{
-    build_safe_preview, AgentFinding, AgentKind, RiskLevel, ScanReport, ScanRequest, SCHEMA_VERSION,
+    build_safe_preview, AgentFinding, AgentKind, RiskLevel, ScanChannel, ScanInput, ScanReport,
+    ScanRequest, SCHEMA_VERSION,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -211,8 +212,10 @@ impl Orchestrator {
 
         let mut findings = Vec::with_capacity(self.specialists.len());
         let mut config_error: Option<HarnessError> = None;
+        let mut required_visual_error: Option<HarnessError> = None;
         let mut first_error: Option<HarnessError> = None;
         let mut ok_count: usize = 0;
+        let require_visual_success = is_image_only_chat_scan(request);
 
         while let Some(joined) = join_set.join_next().await {
             let Ok(outcome) = joined else {
@@ -230,8 +233,15 @@ impl Orchestrator {
                         latency_ms,
                         "specialist agent exceeded timeout budget"
                     );
+                    let timeout_ms = u64::from(latency_ms);
+                    if require_visual_success
+                        && kind == AgentKind::FormVisual
+                        && required_visual_error.is_none()
+                    {
+                        required_visual_error = Some(HarnessError::Timeout(timeout_ms));
+                    }
                     if first_error.is_none() {
-                        first_error = Some(HarnessError::Timeout(u64::from(latency_ms)));
+                        first_error = Some(HarnessError::Timeout(timeout_ms));
                     }
                     findings.push(AgentFinding {
                         agent: kind,
@@ -257,6 +267,11 @@ impl Orchestrator {
                     );
                     if matches!(err, HarnessError::Config(_)) && config_error.is_none() {
                         config_error = Some(err);
+                    } else if require_visual_success
+                        && kind == AgentKind::FormVisual
+                        && required_visual_error.is_none()
+                    {
+                        required_visual_error = Some(err);
                     } else if first_error.is_none() {
                         first_error = Some(err);
                     }
@@ -275,6 +290,9 @@ impl Orchestrator {
 
         if let Some(cfg_err) = config_error {
             return Err(cfg_err);
+        }
+        if let Some(visual_err) = required_visual_error {
+            return Err(visual_err);
         }
         if !self.specialists.is_empty() && ok_count == 0 {
             return Err(first_error.unwrap_or_else(|| HarnessError::Provider {
@@ -355,6 +373,21 @@ enum SpecialistOutcome {
         latency_ms: u32,
         err: HarnessError,
     },
+}
+
+fn is_image_only_chat_scan(request: &ScanRequest) -> bool {
+    request.channel == ScanChannel::ChatImage
+        && matches!(
+            &request.input,
+            ScanInput::Chat {
+                text,
+                extracted_urls,
+                image_base64: Some(img),
+                ..
+            } if text.as_deref().is_none_or(|t| t.trim().is_empty())
+                && extracted_urls.is_empty()
+                && !img.trim().is_empty()
+        )
 }
 
 fn is_valid_explainer_output(out: &ExplainerOutput, risk_level: RiskLevel) -> bool {
