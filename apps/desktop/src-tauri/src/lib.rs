@@ -11,10 +11,14 @@ pub mod window_manager;
 use browser_watcher::spawn_browser_watcher;
 use commands::{
     get_active_browser, get_monthly_stats, get_pending_alert, get_protection_status,
-    get_recent_activity, list_local_history, resolve_alert, set_protection_enabled, show_main_window,
-    set_protection_mode, submit_feedback, trigger_manual_scan, DesktopRuntimeState,
+    get_recent_activity, list_local_history, resolve_alert, set_protection_enabled,
+    set_protection_mode, show_main_window, submit_feedback, trigger_manual_scan,
+    DesktopRuntimeState,
 };
-use snip_capture::{cancel_snip_capture, complete_snip_capture, start_manual_snip, SnipState};
+use snip_capture::{
+    cancel_snip_capture, complete_snip_capture, get_snip_preview, get_snip_shortcut,
+    set_snip_shortcut, show_snip_window, start_manual_snip, SnipState,
+};
 use std::sync::Arc;
 
 #[tauri::command]
@@ -216,6 +220,10 @@ pub fn run() {
             submit_feedback,
             get_monthly_stats,
             start_manual_snip,
+            get_snip_preview,
+            get_snip_shortcut,
+            set_snip_shortcut,
+            show_snip_window,
             cancel_snip_capture,
             complete_snip_capture,
             get_windows_accent_color,

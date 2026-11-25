@@ -171,7 +171,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
             <p className="text-xs text-zinc-500">
               {activeBrowser?.host
                 ? `Đang soi: ${activeBrowser.browserName} · ${activeBrowser.host}`
-                : "Tự động nhận diện URL trình duyệt và cảnh báo lừa đảo"}
+                : "Phát hiện URL trình duyệt và cảnh báo lừa đảo"}
             </p>
           </div>
         </div>
@@ -210,8 +210,8 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
             </h3>
             <p className="text-xs text-zinc-500">
               {status.mode === "STRICT_GUARD"
-                ? "Nghiêm ngặt: Tự động cảnh báo mức cao và ngăn chặn truy cập web nguy hiểm."
-                : "Cảnh báo: Chỉ hiển thị thông báo nhắc nhở nhẹ nhàng, không chặn điều hướng."}
+                ? "Nghiêm ngặt: Cảnh báo mức cao và chặn trang nguy hiểm."
+                : "Cảnh báo: Hiển thị thông báo nhắc nhở, không chặn trang."}
             </p>
           </div>
           <div className="shrink-0">
