@@ -405,19 +405,33 @@ impl LocalStore {
         let Ok(conn) = self.conn.lock() else {
             return out;
         };
-        let Ok(mut stmt) = conn.prepare("SELECT host, report_json FROM blocked_hosts") else {
-            return out;
-        };
-        let Ok(rows) = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }) else {
-            return out;
-        };
+        let mut stale_hosts: Vec<String> = Vec::new();
+        {
+            let Ok(mut stmt) = conn.prepare("SELECT host, report_json FROM blocked_hosts") else {
+                return out;
+            };
+            let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }) else {
+                return out;
+            };
 
-        for row in rows.flatten() {
-            if let Ok(report) = serde_json::from_str::<ScanReport>(&row.1) {
-                out.insert(row.0.to_ascii_lowercase(), report);
+            for row in rows.flatten() {
+                let normalized = row.0.to_ascii_lowercase();
+                if let Ok(report) = serde_json::from_str::<ScanReport>(&row.1) {
+                    if report.channel == ScanChannel::RemoteAccess
+                        || crate::prefilter::is_vn_finance_or_gov_host(&normalized)
+                    {
+                        stale_hosts.push(normalized);
+                    } else {
+                        out.insert(normalized, report);
+                    }
+                }
             }
+        }
+
+        for host in stale_hosts {
+            let _ = conn.execute("DELETE FROM blocked_hosts WHERE host = ?1", params![host]);
         }
         out
     }
@@ -1020,5 +1034,33 @@ mod tests {
             store.get_threats_cursor(),
             Some("2026-11-25T02:00:00+00:00".to_owned())
         );
+    }
+
+    #[test]
+    fn load_blocked_hosts_purges_stale_remote_access_entries() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        let remote_report = sample_report(
+            ScanChannel::RemoteAccess,
+            RiskLevel::Critical,
+            RecommendedAction::OverlayBlock,
+            Utc::now(),
+        );
+        let phishing_report = sample_report(
+            ScanChannel::WebUrl,
+            RiskLevel::Critical,
+            RecommendedAction::OverlayBlock,
+            Utc::now(),
+        );
+
+        store
+            .save_blocked_host("www.momo.vn", &remote_report)
+            .expect("save remote report");
+        store
+            .save_blocked_host("scam-phish.xyz", &phishing_report)
+            .expect("save phishing report");
+
+        let loaded = store.load_blocked_hosts();
+        assert!(!loaded.contains_key("www.momo.vn"));
+        assert!(loaded.contains_key("scam-phish.xyz"));
     }
 }

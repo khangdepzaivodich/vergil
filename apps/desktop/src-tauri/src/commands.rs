@@ -213,6 +213,11 @@ impl DesktopRuntimeState {
     }
 
     pub fn block_host(&self, host: &str, report: ScanReport) {
+        if report.channel == ScanChannel::RemoteAccess
+            || crate::prefilter::is_vn_finance_or_gov_host(host)
+        {
+            return;
+        }
         let normalized = host.to_ascii_lowercase();
         let report_for_db = report.clone();
         if let Ok(mut blocked) = self.blocked_hosts.lock() {
@@ -766,5 +771,26 @@ mod tests {
         }));
         assert!(state.pending_scan_error().is_none());
         assert!(state.pending_alert_report().is_some());
+    }
+
+    #[test]
+    fn resolve_alert_close_and_block_does_not_persist_remote_access_bank_host() {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        let state = DesktopRuntimeState::with_local_store(Arc::clone(&store));
+        let scan_id = Uuid::new_v4();
+        let mut report = sample_report(scan_id);
+        report.channel = ScanChannel::RemoteAccess;
+        report.target_preview = "https://www.momo.vn/".to_owned();
+
+        state.set_pending_alert(Some(PendingAlert {
+            report,
+            target_hwnd: Some(9001),
+            host: Some("www.momo.vn".to_owned()),
+        }));
+
+        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
+        assert_eq!(hwnd, Some(9001));
+        assert!(state.blocked_report_for_host("www.momo.vn").is_none());
+        assert!(store.load_blocked_hosts().is_empty());
     }
 }
