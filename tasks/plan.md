@@ -9,7 +9,7 @@ Source specs:
 
 Phần lõi Backend/AI của Khang (4 crates `shared-contract`, `agent-harness` + embedded local `laya-rs2`, `scam-detectors`, `feedback-intel` + PostgreSQL 16), Active Browser Watcher (Windows UIA + Z-order), và khung giao diện Light Theme (`MonitorView`, `HistoryView`, `ProviderSettingsView`) đã hoàn tất và qua toàn bộ gates + E2E thật.
 
-Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất phần Rust `desktop-watcher` (Tasks 1–8, SQLite persistence, paginated threat sync, local QR decode, latency measurement, continuous Remote-Access Guard, `--minimized` autostart) và các view `/overlay`, `/toast`, `/snip`; còn Task 9 (`HistoryView` monthly stats) và Checkpoint 3–4.**
+Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất 100% phần `desktop-watcher` (Tasks 1–8 + `SPEC-desktop-watcher.md` `implemented`), Task 9 (`HistoryView` `MonthlyStats` + regression gates + `capability-map.md`), và nhãn nút `OverlayView` theo `channel`; còn unit test `AlertViews.test.tsx` (Task 3), E2E live có AI key (Checkpoint 2–3), và review cuối với Khang.**
 
 ## Architecture Decisions
 
@@ -56,11 +56,11 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 
 ### Phase 4: Local SQLite History, Community Sync & Monthly Stats (`US-24`, `US-27`)
 - [x] Task 8: Add local `rusqlite` store for offline history, community threat delta sync (`GET /api/v1/threats`), and real `get_monthly_stats`
-- [ ] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite *(chờ Chương nối `HistoryView.tsx` ở `apps/web` & cập nhật `capability-map.md`)*
+- [x] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite *(đã nối `get_monthly_stats()` trong `HistoryView.tsx`, đổi nhãn nút `OverlayView.tsx` theo `channel`, chạy toàn bộ 11 gates & cập nhật `capability-map.md`)*
 
 ### Checkpoint 4: Complete (V1 Ready)
-- [ ] Toàn bộ gates Rust (`fmt`, `clippy -D warnings`, `test --workspace`, Tauri `clippy`/`test`) và JS/TS (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%
-- [ ] Cập nhật `Status: implemented` trong `spec/capability-map.md`
+- [x] Toàn bộ gates Rust (`fmt`, `clippy -D warnings`, `test --workspace`, Tauri `clippy`/`test`) và JS/TS (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%
+- [x] Cập nhật `Status: implemented` trong `spec/capability-map.md`
 - [ ] Review cuối với Khang
 
 ## Risks and Mitigations

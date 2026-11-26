@@ -1,6 +1,6 @@
 # Tasks: Vergil Desktop Protection Completion (V1 Remaining Slices)
 
-> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong phần Rust `desktop-watcher` & các view `/overlay`, `/toast`, `/snip`; còn `Task 9` `HistoryView` + Vitest `AlertViews.test.tsx` + Checkpoint 3–4)**
+> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong `desktop-watcher` Tasks 1–8, Task 9 `MonthlyStats` UI + 11 CI gates + `capability-map.md`; còn Vitest `AlertViews.test.tsx`, E2E live với AI key ở Checkpoint 2–3, và review Khang)**
 
 ---
 
@@ -234,12 +234,12 @@
 **Description:** Hiển thị số liệu thật từ `get_monthly_stats()` một cách tinh gọn trong `HistoryView` (khi chạy ở chế độ Desktop) và chạy toàn bộ regression gates (Rust workspace, Tauri desktop, TypeScript contracts/web, E2E) + cập nhật trạng thái hoàn thành trong `spec/capability-map.md`.
 
 **Acceptance criteria:**
-- [ ] `HistoryView` hiển thị đúng tổng mối đe dọa đã chặn tháng hiện tại theo dữ liệu thật từ `get_monthly_stats()` (ẩn gọn nếu ở Web mode hoặc lỗi).
-- [ ] Toàn bộ gates CI (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, Tauri `clippy` & `test`, `pnpm run lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%.
-- [ ] Cập nhật `spec/capability-map.md` phản ánh đúng trạng thái `implemented`.
+- [x] `HistoryView` hiển thị đúng tổng mối đe dọa đã chặn tháng hiện tại theo dữ liệu thật từ `get_monthly_stats()` (ẩn gọn nếu ở Web mode hoặc lỗi).
+- [x] Toàn bộ gates CI (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, Tauri `clippy` & `test`, `pnpm run lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%.
+- [x] Cập nhật `spec/capability-map.md` phản ánh đúng trạng thái `implemented`.
 
 **Verification:**
-- [ ] Full Rust + Tauri + JS/TS verification suite pass 0 warning / 0 error.
+- [x] Full Rust + Tauri + JS/TS verification suite pass 0 warning / 0 error.
 
 **Dependencies:** Task 8
 
@@ -252,6 +252,6 @@
 ---
 
 ## Checkpoint 4: Complete (V1 Ready)
-- [ ] Tất cả 9 tasks đều `[x]` và verified
-- [ ] Không có fallback/hardcode giả, không lộ secret, mọi spec khớp code 100%
+- [ ] Tất cả 9 tasks đều `[x]` và verified *(Task 9 đã xong; còn unit test `AlertViews.test.tsx` ở Task 3 và E2E live có AI key ở Checkpoint 2–3)*
+- [ ] Không có fallback/hardcode giả, không lộ secret, mọi spec khớp code 100% *(chờ chốt Web Demo sandbox & kiểm tra cuối với Khang)*
 - [ ] Review cuối cùng với Khang

@@ -14,6 +14,20 @@ interface OverlayViewProps {
   onResolve?: (scanId: string, action: AlertUserAction) => Promise<void> | void;
 }
 
+function primaryActionLabel(channel: ScanReport["channel"]): string {
+  switch (channel) {
+    case "WEB_URL":
+      return "Đóng trang & Chặn";
+    case "REMOTE_ACCESS":
+      return "Đóng tab ngân hàng ngay";
+    case "FILE_DOWNLOAD":
+      return "Đóng cảnh báo (Không mở tệp)";
+    case "CHAT_TEXT":
+    case "CHAT_IMAGE":
+      return "Đóng cảnh báo";
+  }
+}
+
 export function OverlayView({
   initialReport = null,
   onResolve,
@@ -178,7 +192,7 @@ export function OverlayView({
           className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-          <span>Đóng trang & Chặn</span>
+          <span>{primaryActionLabel(report.channel)}</span>
         </button>
       </div>
     </div>

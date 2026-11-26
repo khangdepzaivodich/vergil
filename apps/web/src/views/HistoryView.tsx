@@ -1,7 +1,9 @@
-import { AlertCircle, Clock, RefreshCw } from "lucide-react";
+import { AlertCircle, Clock, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   VergilApiError,
+  type DesktopControlClient,
+  type MonthlyStats,
   type ScanReport,
   type VergilClient,
 } from "@vergil/contracts";
@@ -10,10 +12,12 @@ import { ScanResultCard } from "../components/ScanResultCard.js";
 
 interface Props {
   client: VergilClient;
+  desktopClient: DesktopControlClient | null;
 }
 
-export function HistoryView({ client }: Props) {
+export function HistoryView({ client, desktopClient }: Props) {
   const [items, setItems] = useState<ScanReport[]>([]);
+  const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [selected, setSelected] = useState<ScanReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +26,19 @@ export function HistoryView({ client }: Props) {
     async (signal?: AbortSignal) => {
       setLoading(true);
       setError(null);
+      if (desktopClient) {
+        void desktopClient
+          .getMonthlyStats()
+          .then((stats) => {
+            if (!signal?.aborted) setMonthlyStats(stats);
+          })
+          .catch(() => {
+            if (!signal?.aborted) setMonthlyStats(null);
+          });
+      } else {
+        setMonthlyStats(null);
+      }
+
       try {
         const page = await client.listScans({ page: 1, pageSize: 25 }, signal);
         setItems(page.data);
@@ -36,7 +53,7 @@ export function HistoryView({ client }: Props) {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [client],
+    [client, desktopClient],
   );
 
   useEffect(() => {
@@ -47,6 +64,50 @@ export function HistoryView({ client }: Props) {
 
   return (
     <div className="space-y-4">
+      {monthlyStats && (
+        <section
+          aria-label="Thống kê bảo vệ trong tháng"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-zinc-200 bg-white px-4 py-3.5"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-zinc-900">
+                Đã chặn {monthlyStats.totalBlocked} mối đe dọa tháng {monthlyStats.month}
+              </p>
+              <p className="text-xs text-zinc-500">
+                Thống kê cục bộ trên thiết bị từ lịch sử bảo vệ
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs">
+            <div>
+              <span className="text-zinc-400">Web</span>
+              <p className="font-mono text-sm font-semibold text-zinc-900 tabular-nums">
+                {monthlyStats.webBlocked}
+              </p>
+            </div>
+            <div className="h-6 w-px bg-zinc-200" aria-hidden="true" />
+            <div>
+              <span className="text-zinc-400">Tin nhắn</span>
+              <p className="font-mono text-sm font-semibold text-zinc-900 tabular-nums">
+                {monthlyStats.chatBlocked}
+              </p>
+            </div>
+            <div className="h-6 w-px bg-zinc-200" aria-hidden="true" />
+            <div>
+              <span className="text-zinc-400">Tệp tin</span>
+              <p className="font-mono text-sm font-semibold text-zinc-900 tabular-nums">
+                {monthlyStats.fileBlocked}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
       <div className="flex justify-end">
         <button
           type="button"

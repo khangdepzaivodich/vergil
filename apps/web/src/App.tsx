@@ -157,7 +157,9 @@ function MainShell() {
                 onOpenProviders={() => setActiveTab("providers")}
               />
             )}
-            {activeTab === "history" && <HistoryView client={client} />}
+            {activeTab === "history" && (
+              <HistoryView client={client} desktopClient={desktopClient} />
+            )}
             {activeTab === "providers" && <ProviderSettingsView client={client} />}
             {activeTab === "settings" && (
               <SettingsView
