@@ -4,6 +4,7 @@ pub mod commands;
 pub mod file_guard;
 pub mod local_store;
 pub mod prefilter;
+pub mod qr_decoder;
 pub mod snip_capture;
 pub mod tray;
 pub mod window_manager;
@@ -117,7 +118,7 @@ fn set_start_with_windows(enabled: bool) -> Result<(), String> {
         const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let exe_str = format!("\"{}\"", exe.display());
+            let exe_str = format!("\"{}\" --minimized", exe.display());
             let status = std::process::Command::new("reg")
                 .args([
                     "add", RUN_KEY, "/v", "Vergil", "/t", "REG_SZ", "/d", &exe_str, "/f",
@@ -180,6 +181,11 @@ pub fn run() {
             local_store::spawn_threat_sync(sync_state);
             snip_capture::register_snip_shortcut(app);
             tray::setup_tray(app, tray_state, is_quitting_tray)?;
+            if std::env::args().any(|arg| arg == "--minimized") {
+                if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
+                    let _ = win.hide();
+                }
+            }
             Ok(())
         })
         .on_window_event(move |window, event| {

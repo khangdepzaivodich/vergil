@@ -9,7 +9,7 @@ Source specs:
 
 Phần lõi Backend/AI của Khang (4 crates `shared-contract`, `agent-harness` + embedded local `laya-rs2`, `scam-detectors`, `feedback-intel` + PostgreSQL 16), Active Browser Watcher (Windows UIA + Z-order), và khung giao diện Light Theme (`MonitorView`, `HistoryView`, `ProviderSettingsView`) đã hoàn tất và qua toàn bộ gates + E2E thật.
 
-Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất toàn bộ phần Rust `desktop-watcher` (Tasks 1, 2, 4, 5, 8 + phần Rust nền cho Tasks 6–7 & `US-06`/`US-25`/`US-26`/`US-30`); các màn hình React ở `apps/web/` (Task 3, UI Task 6–7, Task 9) chờ Chương ghép tiếp.**
+Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất 100% phần `desktop-watcher` (Tasks 1–8 + `SPEC-desktop-watcher.md` `implemented`), Task 9 (`HistoryView` `MonthlyStats` + regression gates + `capability-map.md`), và nhãn nút `OverlayView` theo `channel`; còn unit test `AlertViews.test.tsx` (Task 3), E2E live có AI key (Checkpoint 2–3), và review cuối với Khang.**
 
 ## Architecture Decisions
 
@@ -34,7 +34,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 ### Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
 - [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass
-- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch *(chờ `/overlay` UI từ Chương)*
+- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch
 - [ ] Review với Khang trước khi qua Phase 2
 
 ### Phase 2: Downloads & Zalo Received Files Guard (`US-29`)
@@ -56,11 +56,11 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 
 ### Phase 4: Local SQLite History, Community Sync & Monthly Stats (`US-24`, `US-27`)
 - [x] Task 8: Add local `rusqlite` store for offline history, community threat delta sync (`GET /api/v1/threats`), and real `get_monthly_stats`
-- [ ] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite *(chờ Chương nối `HistoryView.tsx` ở `apps/web` & cập nhật `capability-map.md`)*
+- [x] Task 9: Surface real monthly protection stats in Desktop Dashboard & verify full regression suite *(đã nối `get_monthly_stats()` trong `HistoryView.tsx`, đổi nhãn nút `OverlayView.tsx` theo `channel`, chạy toàn bộ 11 gates & cập nhật `capability-map.md`)*
 
 ### Checkpoint 4: Complete (V1 Ready)
-- [ ] Toàn bộ gates Rust (`fmt`, `clippy -D warnings`, `test --workspace`, Tauri `clippy`/`test`) và JS/TS (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%
-- [ ] Cập nhật `Status: implemented` trong `spec/capability-map.md`
+- [x] Toàn bộ gates Rust (`fmt`, `clippy -D warnings`, `test --workspace`, Tauri `clippy`/`test`) và JS/TS (`lint`, `typecheck`, `test:coverage`, `build:web`, `audit:js`) pass 100%
+- [x] Cập nhật `Status: implemented` trong `spec/capability-map.md`
 - [ ] Review cuối với Khang
 
 ## Risks and Mitigations

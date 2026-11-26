@@ -697,12 +697,21 @@ pub async fn complete_snip_capture(
         msg
     })?;
 
-    let b64 = match tokio::task::spawn_blocking(move || {
-        encode_cropped_rgba_to_base64(&buffer.rgba, buffer.width, buffer.height, rect)
+    let capture_start = std::time::Instant::now();
+    let (qr, b64) = match tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let decoded_qr = crate::qr_decoder::decode_qr_from_cropped_rgba(
+            &buffer.rgba,
+            buffer.width,
+            buffer.height,
+            rect,
+        );
+        let encoded =
+            encode_cropped_rgba_to_base64(&buffer.rgba, buffer.width, buffer.height, rect)?;
+        Ok((decoded_qr, encoded))
     })
     .await
     {
-        Ok(Ok(encoded)) => encoded,
+        Ok(Ok(res)) => res,
         Ok(Err(err)) => {
             emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &err);
             return Err(err);
@@ -713,17 +722,28 @@ pub async fn complete_snip_capture(
             return Err(msg);
         }
     };
+    let local_ms = u32::try_from(capture_start.elapsed().as_millis()).ok();
+
+    if let Some(report) = crate::qr_decoder::check_qr_urls_local_blacklist(
+        &qr.extracted_urls,
+        runtime_state.local_store().map(Arc::as_ref),
+    ) {
+        runtime_state.record_local_scan(&report);
+        let _ = app.emit("vergil://scan-completed", &report);
+        crate::window_manager::present_manual_scan_result(&app, &runtime_state, &report);
+        return Ok(report);
+    }
 
     let scan_req = ScanRequest {
         client_id: Some(runtime_state.client_id()),
         channel: ScanChannel::ChatImage,
         input: ScanInput::Chat {
-            text: None,
-            extracted_urls: Vec::new(),
+            text: qr.summary_text,
+            extracted_urls: qr.extracted_urls,
             image_base64: Some(b64),
             source_app: buffer.source_app,
         },
-        client_latency_ms: None,
+        client_latency_ms: local_ms,
     };
 
     if let Err(violations) = scan_req.validate() {

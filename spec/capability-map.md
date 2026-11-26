@@ -35,7 +35,7 @@ Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyế
 ```text
 shared-contract
   ├── agent-harness ──→ scam-detectors ──→ feedback-intel   [Hoàn tất — Khang]
-  ├── desktop-watcher                                       [Đang triển khai — Kỳ]
+  ├── desktop-watcher                                       [Hoàn tất — Kỳ]
   └── ui-web-demo                                           [Đang triển khai — Chương]
 ```
 
@@ -45,8 +45,8 @@ shared-contract
 - [SPEC-agent-harness.md](./SPEC-agent-harness.md) — Status: `implemented`
 - [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `implemented`
 - [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `implemented`
-- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `in-progress` *(Active Browser UIA + Remote-Access Guard xong; còn System Tray, Overlay Window, `Alt+Q` Snip, File/PDF Guard, SQLite cache)*
-- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `in-progress` *(Light desktop shell `MonitorView`/`HistoryView`/`ProviderSettingsView` xong; còn `/overlay`, `/toast`, `MonthlyStats`, Web Demo sandbox)*
+- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `implemented` *(Active Browser UIA, System Tray, Overlay/Toast, File/PDF Guard, Clipboard + `Alt+Q` Snip + QR decode cục bộ, Local SQLite cache + sync đa trang + `get_monthly_stats`, Remote-Access Guard liên tục, autostart `--minimized`)*
+- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `in-progress` *(MonitorView, HistoryView + MonthlyStats, ProviderSettingsView, OverlayView, ToastView, SnipView xong; còn Web Demo manual scan sandbox & unit tests UI)*
 
 ## Chỉ mục Delta Specs
 

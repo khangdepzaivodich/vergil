@@ -14,8 +14,14 @@ use url::Url;
 use uuid::Uuid;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const REMOTE_GUARD_RECHECK_INTERVAL: Duration = Duration::from_millis(1_500);
 const URL_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_URL_CACHE: usize = 512;
+
+#[must_use]
+pub fn should_retrigger_remote_guard(previous_tools: &[String], current_tools: &[String]) -> bool {
+    !current_tools.is_empty() && current_tools != previous_tools
+}
 
 const BROWSER_EXECUTABLES: &[(&str, &str)] = &[
     ("chrome", "Google Chrome"),
@@ -208,6 +214,9 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
         .name("vergil-browser-poller".to_owned())
         .spawn(move || {
             let mut last_sent: Option<(String, String)> = None;
+            let mut poller_sys = System::new();
+            let mut last_remote_check = Instant::now();
+            let mut last_remote_tools: Vec<String> = Vec::new();
             loop {
                 std::thread::sleep(POLL_INTERVAL);
                 if !poll_state.is_protection_enabled() {
@@ -218,9 +227,29 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 };
                 let key = (tab.url.clone(), tab.window_title.clone());
                 if last_sent.as_ref() == Some(&key) {
-                    continue;
+                    if crate::prefilter::is_vn_finance_or_gov_host(&tab.host)
+                        && last_remote_check.elapsed() >= REMOTE_GUARD_RECHECK_INTERVAL
+                    {
+                        last_remote_check = Instant::now();
+                        let current_tools = detect_active_remote_tools(&mut poller_sys);
+                        let retrigger =
+                            should_retrigger_remote_guard(&last_remote_tools, &current_tools);
+                        last_remote_tools = current_tools;
+                        if !retrigger {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                } else {
+                    last_sent = Some(key);
+                    last_remote_check = Instant::now();
+                    last_remote_tools = if crate::prefilter::is_vn_finance_or_gov_host(&tab.host) {
+                        detect_active_remote_tools(&mut poller_sys)
+                    } else {
+                        Vec::new()
+                    };
                 }
-                last_sent = Some(key);
                 if tx.blocking_send(tab).is_err() {
                     break;
                 }
@@ -281,15 +310,19 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             }
             seen_urls.insert(tab.url.clone(), Instant::now());
 
+            let prefilter_start = Instant::now();
             let prefilter_outcome = crate::prefilter::evaluate_url_prefilter(
                 &tab.url,
                 &tab.host,
                 &early_remote_tools,
                 state.local_store().map(Arc::as_ref),
             );
+            let prefilter_ms =
+                u32::try_from(prefilter_start.elapsed().as_millis()).unwrap_or(u32::MAX);
 
             let triage = match prefilter_outcome {
                 crate::prefilter::LocalPrefilterOutcome::RemoteAccessUrgent { report } => {
+                    let remote_latency_ms = report.total_latency_ms.max(prefilter_ms);
                     state.record_local_scan(&report);
                     let _ = app.emit("vergil://scan-completed", &report);
                     crate::window_manager::present_scan_alert(
@@ -313,7 +346,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             confidence: 1.0,
                             reason_vi: "Phát hiện điều khiển từ xa khi truy cập trang tài chính."
                                 .to_owned(),
-                            latency_ms: 1,
+                            latency_ms: remote_latency_ms,
                         },
                         scan_report: Some(report),
                         scan_error: None,
@@ -332,12 +365,13 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             screenshot_base64: None,
                             active_remote_tools: early_remote_tools,
                         },
-                        client_latency_ms: Some(1),
+                        client_latency_ms: Some(remote_latency_ms),
                     };
                     let _ = call_backend_scan(&state, &remote_req).await;
                     continue;
                 }
                 crate::prefilter::LocalPrefilterOutcome::BlockBlacklisted { report } => {
+                    let block_latency_ms = report.total_latency_ms.max(prefilter_ms);
                     state.record_local_scan(&report);
                     let _ = app.emit("vergil://scan-completed", &report);
                     crate::window_manager::present_scan_alert(
@@ -361,7 +395,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             confidence: 0.99,
                             reason_vi: "Tên miền nằm trong danh sách chặn cộng đồng cục bộ."
                                 .to_owned(),
-                            latency_ms: 1,
+                            latency_ms: block_latency_ms,
                         },
                         scan_report: Some(report),
                         scan_error: None,
@@ -384,7 +418,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             source: TriageSource::CommunityList,
                             confidence: 1.0,
                             reason_vi,
-                            latency_ms: 1,
+                            latency_ms: prefilter_ms,
                         },
                         scan_report: None,
                         scan_error: None,
@@ -400,7 +434,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                     confidence: 0.9,
                     reason_vi: "Phát hiện tên miền có dấu hiệu giả mạo thương hiệu Việt Nam."
                         .to_owned(),
-                    latency_ms: 1,
+                    latency_ms: prefilter_ms,
                 },
                 crate::prefilter::LocalPrefilterOutcome::ContinueToTriage => {
                     let triage_req = TriageRequest {
@@ -672,7 +706,10 @@ pub fn normalize_browser_url(raw: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{match_active_remote_tool, match_browser_name, normalize_browser_url};
+    use super::{
+        match_active_remote_tool, match_browser_name, normalize_browser_url,
+        should_retrigger_remote_guard,
+    };
 
     #[test]
     fn normalizes_omnibox_urls_and_skips_search_queries() {
@@ -749,5 +786,18 @@ mod tests {
             match_active_remote_tool("rustdesk.exe", ""),
             Some("RustDesk")
         );
+    }
+
+    #[test]
+    fn remote_guard_retriggers_when_tool_opens_on_same_bank_tab() {
+        let none: Vec<String> = Vec::new();
+        let ultraviewer = vec!["UltraViewer".to_owned()];
+        let anydesk = vec!["AnyDesk".to_owned()];
+
+        assert!(!should_retrigger_remote_guard(&none, &none));
+        assert!(should_retrigger_remote_guard(&none, &ultraviewer));
+        assert!(!should_retrigger_remote_guard(&ultraviewer, &ultraviewer));
+        assert!(!should_retrigger_remote_guard(&ultraviewer, &none));
+        assert!(should_retrigger_remote_guard(&none, &anydesk));
     }
 }

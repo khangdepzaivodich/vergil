@@ -119,9 +119,11 @@ pub fn evaluate_url_prefilter(
     active_remote_tools: &[String],
     local_store: Option<&LocalStore>,
 ) -> LocalPrefilterOutcome {
+    let started = std::time::Instant::now();
     if is_vn_finance_or_gov_host(host) && !active_remote_tools.is_empty() {
         let preview = redact_url_for_preview(url);
         let tools_label = active_remote_tools.join(", ");
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         let report = ScanReport {
             schema_version: SCHEMA_VERSION.to_owned(),
             scan_id: Uuid::new_v4(),
@@ -155,7 +157,7 @@ pub fn evaluate_url_prefilter(
                 "[Vergil] CẢNH BÁO KHẨN (99/100): Phát hiện {tools_label} đang chạy cùng lúc với trang {host}. Khuyến nghị tắt ngay điều khiển từ xa và không nhập OTP/mật khẩu."
             ),
             agent_findings: Vec::new(),
-            total_latency_ms: 1,
+            total_latency_ms: elapsed_ms,
         };
         return LocalPrefilterOutcome::RemoteAccessUrgent { report };
     }
@@ -167,6 +169,7 @@ pub fn evaluate_url_prefilter(
                 let reason = entry.reason_vi.clone().unwrap_or_else(|| {
                     "Tên miền nằm trong danh sách cảnh báo lừa đảo cộng đồng.".to_owned()
                 });
+                let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
                 let report = ScanReport {
                     schema_version: SCHEMA_VERSION.to_owned(),
                     scan_id: Uuid::new_v4(),
@@ -203,7 +206,7 @@ pub fn evaluate_url_prefilter(
                         entry.indicator_value
                     ),
                     agent_findings: Vec::new(),
-                    total_latency_ms: 1,
+                    total_latency_ms: elapsed_ms,
                 };
                 return LocalPrefilterOutcome::BlockBlacklisted { report };
             }
@@ -325,5 +328,49 @@ mod tests {
         assert!(detect_fast_vn_lookalike("vietcombank.com.vn.evil.top").is_some());
         assert!(detect_fast_vn_lookalike("vneid-xacminh.xyz").is_some());
         assert!(detect_fast_vn_lookalike("xn--mmo-1na.vn").is_some());
+    }
+
+    #[test]
+    fn prefilter_completes_under_10ms_budget() {
+        let store = LocalStore::open_in_memory().expect("sqlite should open");
+        let now = Utc::now();
+        let entries: Vec<ThreatEntry> = (0..100)
+            .map(|idx| ThreatEntry {
+                threat_id: Uuid::new_v4(),
+                list_kind: ThreatListKind::Blacklist,
+                indicator_type: ThreatIndicatorType::Domain,
+                indicator_value: format!("scam-site-{idx}.xyz"),
+                reason_vi: Some("Test entry".to_owned()),
+                confidence: 0.95,
+                updated_at: now,
+                is_active: true,
+            })
+            .collect();
+        store.upsert_threats(&entries).expect("seed threats");
+
+        let cases = [
+            (
+                "https://login.scam-site-50.xyz/otp",
+                "login.scam-site-50.xyz",
+            ),
+            ("https://momo-vn.com/login", "momo-vn.com"),
+            ("https://example.org/docs", "example.org"),
+            (
+                "https://vcbdigibank.vietcombank.com.vn/",
+                "vcbdigibank.vietcombank.com.vn",
+            ),
+        ];
+
+        let started = std::time::Instant::now();
+        let iterations = 40u32;
+        for idx in 0..iterations {
+            let (url, host) = cases[(idx as usize) % cases.len()];
+            let _ = evaluate_url_prefilter(url, host, &[], Some(&store));
+        }
+        let avg = started.elapsed() / iterations;
+        assert!(
+            avg < std::time::Duration::from_millis(10),
+            "expected < 10ms average prefilter latency, got {avg:?}"
+        );
     }
 }
