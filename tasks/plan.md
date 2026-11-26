@@ -9,7 +9,7 @@ Source specs:
 
 Phần lõi Backend/AI của Khang (4 crates `shared-contract`, `agent-harness` + embedded local `laya-rs2`, `scam-detectors`, `feedback-intel` + PostgreSQL 16), Active Browser Watcher (Windows UIA + Z-order), và khung giao diện Light Theme (`MonitorView`, `HistoryView`, `ProviderSettingsView`) đã hoàn tất và qua toàn bộ gates + E2E thật.
 
-Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất toàn bộ phần Rust `desktop-watcher` (Tasks 1, 2, 4, 5, 8 + phần Rust nền cho Tasks 6–7 & `US-06`/`US-25`/`US-26`/`US-30`); các màn hình React ở `apps/web/` (Task 3, UI Task 6–7, Task 9) chờ Chương ghép tiếp.**
+Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất phần Rust `desktop-watcher` (Tasks 1–8, SQLite persistence, paginated threat sync, local QR decode, latency measurement, continuous Remote-Access Guard, `--minimized` autostart) và các view `/overlay`, `/toast`, `/snip`; còn Task 9 (`HistoryView` monthly stats) và Checkpoint 3–4.**
 
 ## Architecture Decisions
 
@@ -34,7 +34,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 ### Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` và `cargo test` pass
 - [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass
-- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch *(chờ `/overlay` UI từ Chương)*
+- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` → Overlay Always-on-top tự bật trên trình duyệt, bấm 3 nút hành động (`CLOSE_AND_BLOCK`, Copy hỏi người thân, `CONTINUE_ANYWAY`) hoạt động sạch
 - [ ] Review với Khang trước khi qua Phase 2
 
 ### Phase 2: Downloads & Zalo Received Files Guard (`US-29`)

@@ -590,6 +590,7 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 .ok()
                 .flatten();
 
+            let hash_lookup_start = Instant::now();
             if let (Some(store), Some(hash)) = (state.local_store(), sha256.as_deref()) {
                 if let Some(entry) = store.lookup_file_hash_threat(hash) {
                     match entry.list_kind {
@@ -605,6 +606,8 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             let reason = entry.reason_vi.unwrap_or_else(|| {
                                 "Mã băm tệp trùng khớp danh sách độc hại cộng đồng.".to_owned()
                             });
+                            let latency_ms = u32::try_from(hash_lookup_start.elapsed().as_millis())
+                                .unwrap_or(u32::MAX);
                             let report = ScanReport {
                                 schema_version: SCHEMA_VERSION.to_owned(),
                                 scan_id: Uuid::new_v4(),
@@ -629,7 +632,7 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                                     "[Vergil] Cảnh báo NGUY HIỂM (96/100) với tệp {preview}: trùng mã băm cảnh báo cộng đồng."
                                 ),
                                 agent_findings: Vec::new(),
-                                total_latency_ms: 1,
+                                total_latency_ms: latency_ms,
                             };
                             state.record_local_scan(&report);
                             let _ = app.emit("vergil://scan-completed", &report);

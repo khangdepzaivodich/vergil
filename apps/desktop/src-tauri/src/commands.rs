@@ -45,6 +45,18 @@ pub struct DesktopRuntimeState {
 
 impl Default for DesktopRuntimeState {
     fn default() -> Self {
+        let local_store = LocalStore::open_default().ok().map(Arc::new);
+        Self::with_optional_store(local_store)
+    }
+}
+
+impl DesktopRuntimeState {
+    #[must_use]
+    pub fn with_local_store(local_store: Arc<LocalStore>) -> Self {
+        Self::with_optional_store(Some(local_store))
+    }
+
+    fn with_optional_store(local_store: Option<Arc<LocalStore>>) -> Self {
         let backend_base_url = env::var("VERGIL_BACKEND_URL")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_owned())
@@ -56,19 +68,25 @@ impl Default for DesktopRuntimeState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
-        let local_store = LocalStore::open_default().ok().map(Arc::new);
+        let (saved_enabled, saved_mode, saved_blocked) = if let Some(ref store) = local_store {
+            let (enabled, mode) = store.load_protection_prefs();
+            let blocked = store.load_blocked_hosts();
+            (enabled, mode, blocked)
+        } else {
+            (None, None, HashMap::new())
+        };
 
         Self {
             client_id: Uuid::new_v4(),
             status: Mutex::new(ProtectionStatus {
-                is_enabled: true,
-                mode: ProtectionMode::StrictGuard,
+                is_enabled: saved_enabled.unwrap_or(true),
+                mode: saved_mode.unwrap_or(ProtectionMode::StrictGuard),
                 backend_connected: false,
             }),
             active_browser: Mutex::new(None),
             recent_activity: Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_HISTORY)),
             temp_allowed_hosts: Mutex::new(HashMap::new()),
-            blocked_hosts: Mutex::new(HashMap::new()),
+            blocked_hosts: Mutex::new(saved_blocked),
             pending_alert: Mutex::new(None),
             pending_scan_error: Mutex::new(None),
             local_store,
@@ -76,9 +94,7 @@ impl Default for DesktopRuntimeState {
             http,
         }
     }
-}
 
-impl DesktopRuntimeState {
     #[must_use]
     pub fn client_id(&self) -> Uuid {
         self.client_id
@@ -111,12 +127,18 @@ impl DesktopRuntimeState {
     }
 
     pub fn toggle_protection_enabled(&self) -> Result<ProtectionStatus, String> {
-        let mut guard = self
-            .status
-            .lock()
-            .map_err(|_| "Desktop state lock poisoned".to_owned())?;
-        guard.is_enabled = !guard.is_enabled;
-        Ok(*guard)
+        let updated = {
+            let mut guard = self
+                .status
+                .lock()
+                .map_err(|_| "Desktop state lock poisoned".to_owned())?;
+            guard.is_enabled = !guard.is_enabled;
+            *guard
+        };
+        if let Some(store) = &self.local_store {
+            let _ = store.save_protection_enabled(updated.is_enabled);
+        }
+        Ok(updated)
     }
 
     pub fn set_backend_connected(&self, connected: bool) {
@@ -192,11 +214,15 @@ impl DesktopRuntimeState {
 
     pub fn block_host(&self, host: &str, report: ScanReport) {
         let normalized = host.to_ascii_lowercase();
+        let report_for_db = report.clone();
         if let Ok(mut blocked) = self.blocked_hosts.lock() {
             blocked.insert(normalized.clone(), report);
         }
         if let Ok(mut allowed) = self.temp_allowed_hosts.lock() {
             allowed.remove(&normalized);
+        }
+        if let Some(store) = &self.local_store {
+            let _ = store.save_blocked_host(&normalized, &report_for_db);
         }
     }
 
@@ -217,6 +243,9 @@ impl DesktopRuntimeState {
         }
         if let Ok(mut blocked) = self.blocked_hosts.lock() {
             blocked.remove(&normalized);
+        }
+        if let Some(store) = &self.local_store {
+            let _ = store.remove_blocked_host(&normalized);
         }
     }
 
@@ -316,6 +345,9 @@ pub fn set_protection_enabled(
         guard.is_enabled = enabled;
         *guard
     };
+    if let Some(store) = state.local_store() {
+        let _ = store.save_protection_enabled(updated.is_enabled);
+    }
     let _ = app.emit("vergil://protection-changed", &updated);
     crate::tray::sync_tray_status(&app, updated.is_enabled);
     Ok(updated)
@@ -335,6 +367,9 @@ pub fn set_protection_mode(
         guard.mode = mode;
         *guard
     };
+    if let Some(store) = state.local_store() {
+        let _ = store.save_protection_mode(updated.mode);
+    }
     let _ = app.emit("vergil://protection-changed", &updated);
     Ok(updated)
 }
@@ -570,11 +605,19 @@ pub fn get_monthly_stats(
 #[cfg(test)]
 mod tests {
     use super::{DesktopRuntimeState, PendingAlert};
+    use crate::local_store::LocalStore;
     use chrono::Utc;
     use shared_contract::{
-        AlertUserAction, RecommendedAction, RiskLevel, ScanChannel, ScanReport, SCHEMA_VERSION,
+        AlertUserAction, ProtectionMode, RecommendedAction, RiskLevel, ScanChannel, ScanReport,
+        SCHEMA_VERSION,
     };
+    use std::sync::Arc;
     use uuid::Uuid;
+
+    fn test_state() -> DesktopRuntimeState {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        DesktopRuntimeState::with_local_store(store)
+    }
 
     fn sample_report(scan_id: Uuid) -> ScanReport {
         ScanReport {
@@ -598,7 +641,7 @@ mod tests {
 
     #[test]
     fn toggle_protection_flips_enabled_flag() {
-        let state = DesktopRuntimeState::default();
+        let state = test_state();
         assert!(state.is_protection_enabled());
 
         let off = state
@@ -615,8 +658,36 @@ mod tests {
     }
 
     #[test]
+    fn persists_settings_and_blocked_hosts_across_restarts() {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        let scan_id = Uuid::new_v4();
+        let report = sample_report(scan_id);
+
+        {
+            let first = DesktopRuntimeState::with_local_store(Arc::clone(&store));
+            let _ = first
+                .toggle_protection_enabled()
+                .expect("toggle protection");
+            store
+                .save_protection_mode(ProtectionMode::WarnOnly)
+                .expect("persist mode");
+            first.block_host("MoMo-VN.com", report);
+        }
+
+        let restarted = DesktopRuntimeState::with_local_store(store);
+        assert!(!restarted.is_protection_enabled());
+        assert_eq!(restarted.protection_mode(), ProtectionMode::WarnOnly);
+        assert_eq!(
+            restarted
+                .blocked_report_for_host("momo-vn.com")
+                .map(|r| r.scan_id),
+            Some(scan_id)
+        );
+    }
+
+    #[test]
     fn resolve_alert_close_and_block_caches_report_and_returns_target_hwnd() {
-        let state = DesktopRuntimeState::default();
+        let state = test_state();
         let scan_id = Uuid::new_v4();
         let report = sample_report(scan_id);
 
@@ -636,7 +707,7 @@ mod tests {
 
     #[test]
     fn resolve_alert_continue_anyway_allows_host_and_clears_block() {
-        let state = DesktopRuntimeState::default();
+        let state = test_state();
         let scan_id = Uuid::new_v4();
         let report = sample_report(scan_id);
 
@@ -658,7 +729,7 @@ mod tests {
 
     #[test]
     fn resolve_alert_dismiss_clears_pending_alert_without_blocking() {
-        let state = DesktopRuntimeState::default();
+        let state = test_state();
         let scan_id = Uuid::new_v4();
         let report = sample_report(scan_id);
 
@@ -678,7 +749,7 @@ mod tests {
     #[test]
     fn pending_alert_and_pending_scan_error_are_mutually_exclusive() {
         use super::ScanErrorEvent;
-        let state = DesktopRuntimeState::default();
+        let state = test_state();
         let err_evt = ScanErrorEvent {
             channel: ScanChannel::ChatImage,
             target_preview: "[Ảnh chụp đoạn chat]".to_owned(),

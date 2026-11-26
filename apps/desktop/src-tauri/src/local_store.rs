@@ -2,9 +2,10 @@ use crate::commands::DesktopRuntimeState;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use shared_contract::{
-    MonthlyStats, PaginatedResult, PaginationMeta, RecommendedAction, RiskLevel, ScanChannel,
-    ScanHistoryQuery, ScanReport, ThreatEntry, ThreatIndicatorType, ThreatListKind,
+    MonthlyStats, PaginatedResult, PaginationMeta, ProtectionMode, RecommendedAction, RiskLevel,
+    ScanChannel, ScanHistoryQuery, ScanReport, ThreatEntry, ThreatIndicatorType, ThreatListKind,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +13,11 @@ use uuid::Uuid;
 
 const THREAT_SYNC_INITIAL_DELAY: Duration = Duration::from_secs(3);
 const THREAT_SYNC_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const THREAT_SYNC_PAGE_SIZE: u32 = 100;
+const MAX_THREAT_SYNC_PAGES: u32 = 100;
 const CURSOR_KEY_THREATS: &str = "threats_updated_after";
+const SETTING_PROTECTION_ENABLED: &str = "protection_enabled";
+const SETTING_PROTECTION_MODE: &str = "protection_mode";
 
 pub struct LocalStore {
     conn: Mutex<Connection>,
@@ -359,6 +364,127 @@ impl LocalStore {
         .ok()
         .flatten()
     }
+
+    #[must_use]
+    pub fn load_protection_prefs(&self) -> (Option<bool>, Option<ProtectionMode>) {
+        let enabled = self
+            .get_app_setting(SETTING_PROTECTION_ENABLED)
+            .and_then(|val| match val.as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            });
+        let mode = self
+            .get_app_setting(SETTING_PROTECTION_MODE)
+            .and_then(|val| match val.as_str() {
+                "STRICT_GUARD" => Some(ProtectionMode::StrictGuard),
+                "WARN_ONLY" => Some(ProtectionMode::WarnOnly),
+                _ => None,
+            });
+        (enabled, mode)
+    }
+
+    pub fn save_protection_enabled(&self, enabled: bool) -> Result<(), String> {
+        self.set_app_setting(
+            SETTING_PROTECTION_ENABLED,
+            if enabled { "true" } else { "false" },
+        )
+    }
+
+    pub fn save_protection_mode(&self, mode: ProtectionMode) -> Result<(), String> {
+        let mode_str = match mode {
+            ProtectionMode::StrictGuard => "STRICT_GUARD",
+            ProtectionMode::WarnOnly => "WARN_ONLY",
+        };
+        self.set_app_setting(SETTING_PROTECTION_MODE, mode_str)
+    }
+
+    #[must_use]
+    pub fn load_blocked_hosts(&self) -> HashMap<String, ScanReport> {
+        let mut out = HashMap::new();
+        let Ok(conn) = self.conn.lock() else {
+            return out;
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT host, report_json FROM blocked_hosts") else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return out;
+        };
+
+        for row in rows.flatten() {
+            if let Ok(report) = serde_json::from_str::<ScanReport>(&row.1) {
+                out.insert(row.0.to_ascii_lowercase(), report);
+            }
+        }
+        out
+    }
+
+    pub fn save_blocked_host(&self, host: &str, report: &ScanReport) -> Result<(), String> {
+        let normalized = host.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let report_json = serde_json::to_string(report)
+            .map_err(|e| format!("Failed serializing blocked ScanReport: {e}"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO blocked_hosts (host, report_json, blocked_at)
+             VALUES (?1, ?2, ?3)",
+            params![normalized, report_json, Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| format!("Failed saving blocked host: {e}"))?;
+        Ok(())
+    }
+
+    pub fn remove_blocked_host(&self, host: &str) -> Result<(), String> {
+        let normalized = host.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        conn.execute(
+            "DELETE FROM blocked_hosts WHERE host = ?1",
+            params![normalized],
+        )
+        .map_err(|e| format!("Failed removing blocked host: {e}"))?;
+        Ok(())
+    }
+
+    fn get_app_setting(&self, key: &str) -> Option<String> {
+        let Ok(conn) = self.conn.lock() else {
+            return None;
+        };
+        conn.query_row(
+            "SELECT setting_value FROM app_settings WHERE setting_key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    fn set_app_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (setting_key, setting_value) VALUES (?1, ?2)",
+            params![key, value],
+        )
+        .map_err(|e| format!("Failed persisting app setting {key}: {e}"))?;
+        Ok(())
+    }
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
@@ -395,6 +521,17 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS sync_cursor (
             cursor_key TEXT PRIMARY KEY,
             cursor_value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS blocked_hosts (
+            host TEXT PRIMARY KEY,
+            report_json TEXT NOT NULL,
+            blocked_at TEXT NOT NULL
         );",
     )
     .map_err(|e| format!("Failed initializing SQLite schema: {e}"))?;
@@ -498,6 +635,59 @@ const fn threat_indicator_type_str(kind: ThreatIndicatorType) -> &'static str {
     }
 }
 
+/// Fetches all available delta pages from `GET /api/v1/threats` using a single consistent cursor.
+pub async fn sync_all_threat_pages(
+    http: &reqwest::Client,
+    base_url: &str,
+    store: &LocalStore,
+) -> Result<usize, String> {
+    let cursor = store.get_threats_cursor();
+    let url = format!("{}/api/v1/threats", base_url.trim_end_matches('/'));
+    let page_size_str = THREAT_SYNC_PAGE_SIZE.to_string();
+    let mut total_synced = 0usize;
+
+    for page_num in 1..=MAX_THREAT_SYNC_PAGES {
+        let page_str = page_num.to_string();
+        let mut req = http
+            .get(&url)
+            .header("X-Entry-Point", "DESKTOP_APP")
+            .header("X-Request-Id", Uuid::new_v4().to_string())
+            .query(&[
+                ("page", page_str.as_str()),
+                ("pageSize", page_size_str.as_str()),
+            ]);
+        if let Some(ref updated_after) = cursor {
+            req = req.query(&[("updatedAfter", updated_after.as_str())]);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Threat sync request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Threat sync returned HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+
+        let page = resp
+            .json::<PaginatedResult<ThreatEntry>>()
+            .await
+            .map_err(|e| format!("Failed decoding threat page {page_num}: {e}"))?;
+        if page.data.is_empty() {
+            break;
+        }
+        total_synced = total_synced.saturating_add(store.upsert_threats(&page.data)?);
+
+        if page.pagination.total_pages == 0 || page_num >= page.pagination.total_pages {
+            break;
+        }
+    }
+
+    Ok(total_synced)
+}
+
 /// Spawns periodic incremental delta sync for community blacklist/whitelist entries (`US-24`).
 pub fn spawn_threat_sync(state: Arc<DesktopRuntimeState>) {
     if state.local_store().is_none() {
@@ -508,25 +698,11 @@ pub fn spawn_threat_sync(state: Arc<DesktopRuntimeState>) {
         tokio::time::sleep(THREAT_SYNC_INITIAL_DELAY).await;
         loop {
             if let Some(store) = state.local_store() {
-                let cursor = store.get_threats_cursor();
-                let url = format!("{}/api/v1/threats", state.backend_base_url());
-                let mut req = state
-                    .http()
-                    .get(&url)
-                    .header("X-Entry-Point", "DESKTOP_APP")
-                    .header("X-Request-Id", Uuid::new_v4().to_string())
-                    .query(&[("page", "1"), ("pageSize", "100")]);
-                if let Some(ref updated_after) = cursor {
-                    req = req.query(&[("updatedAfter", updated_after.as_str())]);
-                }
-
-                if let Ok(resp) = req.send().await {
-                    if resp.status().is_success() {
-                        state.set_backend_connected(true);
-                        if let Ok(page) = resp.json::<PaginatedResult<ThreatEntry>>().await {
-                            let _ = store.upsert_threats(&page.data);
-                        }
-                    }
+                if sync_all_threat_pages(state.http(), state.backend_base_url(), store.as_ref())
+                    .await
+                    .is_ok()
+                {
+                    state.set_backend_connected(true);
                 }
             }
             tokio::time::sleep(THREAT_SYNC_INTERVAL).await;
@@ -536,12 +712,15 @@ pub fn spawn_threat_sync(state: Arc<DesktopRuntimeState>) {
 
 #[cfg(test)]
 mod tests {
-    use super::LocalStore;
+    use super::{sync_all_threat_pages, LocalStore};
     use chrono::{DateTime, TimeZone, Utc};
     use shared_contract::{
-        RecommendedAction, RiskLevel, ScanChannel, ScanHistoryQuery, ScanReport, ThreatEntry,
-        ThreatIndicatorType, ThreatListKind, SCHEMA_VERSION,
+        PaginatedResult, PaginationMeta, ProtectionMode, RecommendedAction, RiskLevel, ScanChannel,
+        ScanHistoryQuery, ScanReport, ThreatEntry, ThreatIndicatorType, ThreatListKind,
+        SCHEMA_VERSION,
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     use uuid::Uuid;
 
     fn sample_report(
@@ -736,5 +915,110 @@ mod tests {
         assert_eq!(safe_hit.list_kind, ThreatListKind::Whitelist);
 
         assert!(store.lookup_domain_threat("example.org").is_none());
+    }
+
+    #[test]
+    fn persists_protection_prefs_and_blocked_hosts() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        assert_eq!(store.load_protection_prefs(), (None, None));
+        assert!(store.load_blocked_hosts().is_empty());
+
+        store.save_protection_enabled(false).expect("save enabled");
+        store
+            .save_protection_mode(ProtectionMode::WarnOnly)
+            .expect("save mode");
+        assert_eq!(
+            store.load_protection_prefs(),
+            (Some(false), Some(ProtectionMode::WarnOnly))
+        );
+
+        let report = sample_report(
+            ScanChannel::WebUrl,
+            RiskLevel::Critical,
+            RecommendedAction::OverlayBlock,
+            Utc::now(),
+        );
+        store
+            .save_blocked_host("MoMo-VN.com", &report)
+            .expect("save blocked host");
+        let loaded = store.load_blocked_hosts();
+        assert_eq!(
+            loaded.get("momo-vn.com").map(|r| r.scan_id),
+            Some(report.scan_id)
+        );
+
+        store
+            .remove_blocked_host("MOMO-VN.COM")
+            .expect("remove blocked host");
+        assert!(store.load_blocked_hosts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sync_all_threat_pages_fetches_multiple_pages() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock threat server");
+        let addr = listener.local_addr().expect("local addr");
+
+        let t1 = Utc.with_ymd_and_hms(2026, 11, 25, 1, 0, 0).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 11, 25, 2, 0, 0).unwrap();
+        let page1 = PaginatedResult {
+            data: vec![ThreatEntry {
+                threat_id: Uuid::new_v4(),
+                list_kind: ThreatListKind::Blacklist,
+                indicator_type: ThreatIndicatorType::Domain,
+                indicator_value: "page1-scam.vn".to_owned(),
+                reason_vi: Some("Trang 1".to_owned()),
+                confidence: 0.99,
+                updated_at: t1,
+                is_active: true,
+            }],
+            pagination: PaginationMeta::from_totals(1, 100, 150),
+        };
+        let page2 = PaginatedResult {
+            data: vec![ThreatEntry {
+                threat_id: Uuid::new_v4(),
+                list_kind: ThreatListKind::Blacklist,
+                indicator_type: ThreatIndicatorType::Domain,
+                indicator_value: "page2-scam.vn".to_owned(),
+                reason_vi: Some("Trang 2".to_owned()),
+                confidence: 0.99,
+                updated_at: t2,
+                is_active: true,
+            }],
+            pagination: PaginationMeta::from_totals(2, 100, 150),
+        };
+        let body1 = serde_json::to_string(&page1).expect("serialize page 1");
+        let body2 = serde_json::to_string(&page2).expect("serialize page 2");
+
+        let server = tokio::spawn(async move {
+            for body in [body1, body2] {
+                let (mut socket, _) = listener.accept().await.expect("accept request");
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let http = reqwest::Client::new();
+        let base_url = format!("http://{addr}");
+        let synced = sync_all_threat_pages(&http, &base_url, &store)
+            .await
+            .expect("sync should fetch all pages");
+        let _ = server.await;
+
+        assert_eq!(synced, 2);
+        assert!(store.lookup_domain_threat("page1-scam.vn").is_some());
+        assert!(store.lookup_domain_threat("page2-scam.vn").is_some());
+        assert_eq!(
+            store.get_threats_cursor(),
+            Some("2026-11-25T02:00:00+00:00".to_owned())
+        );
     }
 }

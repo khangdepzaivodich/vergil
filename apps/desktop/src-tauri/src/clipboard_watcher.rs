@@ -277,23 +277,44 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
                     source_app,
                     ..
                 } => {
-                    let Ok(Ok(b64)) = tokio::task::spawn_blocking(move || {
-                        crate::snip_capture::encode_rgba_image_to_base64(&rgba, width, height)
-                    })
-                    .await
+                    let qr_start = Instant::now();
+                    let Ok(Ok((qr, b64))) =
+                        tokio::task::spawn_blocking(move || -> Result<_, String> {
+                            let decoded_qr =
+                                crate::qr_decoder::decode_qr_from_rgba(&rgba, width, height);
+                            let encoded = crate::snip_capture::encode_rgba_image_to_base64(
+                                &rgba, width, height,
+                            )?;
+                            Ok((decoded_qr, encoded))
+                        })
+                        .await
                     else {
                         continue;
                     };
+                    let local_ms = u32::try_from(qr_start.elapsed().as_millis()).ok();
+
+                    if let Some(report) = crate::qr_decoder::check_qr_urls_local_blacklist(
+                        &qr.extracted_urls,
+                        state.local_store().map(Arc::as_ref),
+                    ) {
+                        state.record_local_scan(&report);
+                        let _ = app.emit("vergil://scan-completed", &report);
+                        crate::window_manager::present_scan_alert(
+                            &app, &state, &report, None, None,
+                        );
+                        continue;
+                    }
+
                     ScanRequest {
                         client_id: Some(state.client_id()),
                         channel: ScanChannel::ChatImage,
                         input: ScanInput::Chat {
-                            text: None,
-                            extracted_urls: Vec::new(),
+                            text: qr.summary_text,
+                            extracted_urls: qr.extracted_urls,
                             image_base64: Some(b64),
                             source_app: Some(source_app),
                         },
-                        client_latency_ms: None,
+                        client_latency_ms: local_ms,
                     }
                 }
             };

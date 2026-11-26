@@ -1,6 +1,6 @@
 # Tasks: Vergil Desktop Protection Completion (V1 Remaining Slices)
 
-> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong phần Rust `desktop-watcher`; chờ Chương hoàn thiện các view React ở `apps/web/` & review cuối)**
+> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong phần Rust `desktop-watcher` & các view `/overlay`, `/toast`, `/snip`; còn `Task 9` `HistoryView` + Vitest `AlertViews.test.tsx` + Checkpoint 3–4)**
 
 ---
 
@@ -85,7 +85,7 @@
 ## Checkpoint 1: After Tasks 1–3
 - [x] `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` pass 0 warning
 - [x] `pnpm run lint`, `pnpm run typecheck`, `pnpm run build:web` pass 100%
-- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ *(chờ `/overlay` UI từ Chương)*
+- [x] E2E thật trên Windows 11: mở `https://momo-vn.com/qua` trên Brave/Edge → Overlay Always-on-top bật lên, bấm 3 nút hành động hoạt động sạch, đóng `main` ẩn xuống tray không mất bảo vệ
 - [ ] Review với Khang trước khi sang Phase 2
 
 ---
