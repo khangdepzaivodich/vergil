@@ -7,7 +7,7 @@ use chrono::Utc;
 use metrics::{counter, histogram};
 use shared_contract::{
     build_safe_preview, AgentFinding, AgentKind, RiskLevel, ScanChannel, ScanInput, ScanReport,
-    ScanRequest, SCHEMA_VERSION,
+    ScanRequest, VerifyQuestion, SCHEMA_VERSION,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -81,7 +81,8 @@ impl Orchestrator {
         let thresholds = self.threshold_provider.thresholds_for(request.channel);
         let fusion = self.fusion_policy.fuse(request, &findings, thresholds);
 
-        let explainer_output = self
+        let explainer_started = Instant::now();
+        let (explainer_output, explainer_degraded, explainer_timed_out) = match self
             .run_explainer(
                 request,
                 &target_preview,
@@ -90,20 +91,44 @@ impl Orchestrator {
                 budgets,
                 pipeline_deadline,
             )
-            .await?;
+            .await
+        {
+            Ok(output) => (output, false, false),
+            Err(err) if matches!(err, HarnessError::Config(_)) => return Err(err),
+            Err(err) => {
+                tracing::warn!(
+                    event = "explainer_degraded_fallback",
+                    reason = err.metric_reason(),
+                    error = %err,
+                    "explainer failed after specialists succeeded; returning deterministic summary"
+                );
+                let fallback_latency_ms =
+                    u32::try_from(explainer_started.elapsed().as_millis()).unwrap_or(u32::MAX);
+                let degraded = synthesize_degraded_explainer_output(
+                    &target_preview,
+                    &fusion,
+                    &findings,
+                    fallback_latency_ms,
+                );
+                (degraded, true, matches!(err, HarnessError::Timeout(_)))
+            }
+        };
 
         let mut explainer_signals = fusion.applied_rules.clone();
+        if explainer_degraded {
+            explainer_signals.push("EXPLAINER_DEGRADED_FALLBACK".to_owned());
+        }
         if explainer_signals.is_empty() {
             explainer_signals.push("MULTI_AGENT_SYNTHESIS".to_owned());
         }
         findings.push(AgentFinding {
             agent: AgentKind::Explainer,
             score: fusion.risk_score,
-            confidence: 0.9,
+            confidence: if explainer_degraded { 0.4 } else { 0.9 },
             signals: explainer_signals,
             summary_vi: explainer_output.headline_vi.clone(),
             latency_ms: explainer_output.latency_ms,
-            timed_out: false,
+            timed_out: explainer_timed_out,
         });
 
         let total_latency_ms =
@@ -373,6 +398,65 @@ enum SpecialistOutcome {
         latency_ms: u32,
         err: HarnessError,
     },
+}
+
+fn synthesize_degraded_explainer_output(
+    target_preview: &str,
+    fusion: &FusionOutcome,
+    findings: &[AgentFinding],
+    latency_ms: u32,
+) -> ExplainerOutput {
+    let prefix = match fusion.risk_level {
+        RiskLevel::Critical => "Cảnh báo nguy hiểm cao",
+        RiskLevel::High => "Cảnh báo rủi ro cao",
+        RiskLevel::Medium => "Cần kiểm tra lại trước khi tin tưởng",
+        RiskLevel::Low => "Chưa phát hiện dấu hiệu lừa đảo rõ ràng",
+    };
+    let headline_vi = format!("{prefix} ({}/100): {target_preview}", fusion.risk_score);
+
+    let mut reasons_vi = Vec::new();
+    for finding in findings {
+        let summary = finding.summary_vi.trim();
+        if !summary.is_empty() && !reasons_vi.iter().any(|existing| existing == summary) {
+            reasons_vi.push(summary.to_owned());
+        }
+    }
+    if reasons_vi.is_empty() {
+        reasons_vi.push(
+            "Kết quả được tổng hợp trực tiếp từ các bộ phân tích chuyên môn do phần giải thích quá hạn phản hồi."
+                .to_owned(),
+        );
+    }
+    reasons_vi.truncate(4);
+
+    let explanation_vi = format!(
+        "Hệ thống đánh giá mức rủi ro {}/100 ({prefix}). Chi tiết: {}",
+        fusion.risk_score,
+        reasons_vi.join(" ")
+    );
+
+    let verify_questions = if fusion.risk_level == RiskLevel::Low {
+        Vec::new()
+    } else {
+        vec![VerifyQuestion {
+            question_vi: "Bạn có chắc đây là kênh hoặc nguồn chính thức và đã xác minh qua số tổng đài/người thân chưa?".to_owned(),
+            safe_answer_hint_vi: "Không cung cấp mật khẩu, mã OTP, hay chuyển tiền khi chưa tự kiểm chứng lại qua kênh chính thức.".to_owned(),
+        }]
+    };
+
+    let shareable_summary_vi = format!(
+        "[Vergil] {prefix} ({}/100) với {target_preview}: {}",
+        fusion.risk_score, reasons_vi[0]
+    );
+
+    ExplainerOutput {
+        headline_vi,
+        explanation_vi,
+        reasons_vi,
+        verify_questions,
+        shareable_summary_vi,
+        latency_ms,
+    }
 }
 
 fn is_image_only_chat_scan(request: &ScanRequest) -> bool {

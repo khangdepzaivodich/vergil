@@ -10,8 +10,8 @@ use shared_contract::{
     ThreatEntry, ThreatIndicatorType, ThreatListKind, ThreatSyncQuery, VerifyQuestion,
 };
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use url::Url;
@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 const COMMUNITY_QUORUM_MIN_CLIENTS: usize = 3;
 const THREAT_CACHE_TTL: Duration = Duration::from_secs(30);
+const CLIENT_FEEDBACK_WINDOW: Duration = Duration::from_secs(10 * 60);
+const CLIENT_FEEDBACK_BURST_LIMIT: usize = 10;
 
 const PROTECTED_OFFICIAL_DOMAINS: &[&str] = &[
     "momo.vn",
@@ -62,6 +64,7 @@ pub struct IntelStore {
     db: Option<PgPool>,
     thresholds: Arc<AdaptiveThresholdProvider>,
     threat_cache: RwLock<ThreatCache>,
+    client_feedback_window: Mutex<HashMap<Uuid, VecDeque<Instant>>>,
 }
 
 impl IntelStore {
@@ -71,6 +74,7 @@ impl IntelStore {
             db,
             thresholds: Arc::new(AdaptiveThresholdProvider::new()),
             threat_cache: RwLock::new(ThreatCache::default()),
+            client_feedback_window: Mutex::new(HashMap::new()),
         }
     }
 
@@ -281,6 +285,33 @@ impl IntelStore {
         })
     }
 
+    fn allow_client_for_quorum(&self, client_id: Option<Uuid>) -> Option<Uuid> {
+        let cid = client_id.filter(|id| !id.is_nil())?;
+        let now = Instant::now();
+        let Ok(mut map) = self.client_feedback_window.lock() else {
+            return Some(cid);
+        };
+        if map.len() > 2048 {
+            map.retain(|_, times| {
+                times.retain(|ts| now.duration_since(*ts) < CLIENT_FEEDBACK_WINDOW);
+                !times.is_empty()
+            });
+        }
+        let entries = map.entry(cid).or_default();
+        while let Some(&front) = entries.front() {
+            if now.duration_since(front) >= CLIENT_FEEDBACK_WINDOW {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+        if entries.len() >= CLIENT_FEEDBACK_BURST_LIMIT {
+            return None;
+        }
+        entries.push_back(now);
+        Some(cid)
+    }
+
     pub async fn submit_feedback(
         &self,
         req: &FeedbackRequest,
@@ -289,6 +320,7 @@ impl IntelStore {
         let pool = self.require_pool()?;
         let request_hash = compute_feedback_hash(req);
         let feedback_id = Uuid::new_v4();
+        let quorum_client_id = self.allow_client_for_quorum(req.client_id);
 
         let inserted = sqlx::query(
             "INSERT INTO feedback (
@@ -299,7 +331,7 @@ impl IntelStore {
         )
         .bind(feedback_id)
         .bind(req.scan_id)
-        .bind(req.client_id)
+        .bind(quorum_client_id)
         .bind(verdict_to_db(req.verdict))
         .bind(req.note.as_deref())
         .bind(idempotency_key)
@@ -418,31 +450,41 @@ impl IntelStore {
         }
 
         if let Some(host) = extract_host_from_preview(&scan.target_preview) {
-            if verdict == FeedbackVerdict::TruePositive && is_protected_official(&host) {
-                return;
-            }
-            let pattern = format!("%{host}%");
-            if let Ok(distinct_clients) = sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(DISTINCT f.client_id)::BIGINT
+            if let Ok(row) = sqlx::query(
+                "SELECT
+                    COUNT(DISTINCT f.client_id) FILTER (WHERE f.verdict = $1)::BIGINT AS matching_clients,
+                    COUNT(DISTINCT f.scan_id) FILTER (WHERE f.verdict = $1)::BIGINT AS matching_scans,
+                    COUNT(DISTINCT f.client_id) FILTER (WHERE f.verdict <> $1)::BIGINT AS opposing_clients
                  FROM feedback f
                  JOIN scans s ON s.scan_id = f.scan_id
-                 WHERE f.verdict = $1
-                   AND f.client_id IS NOT NULL
+                 WHERE f.client_id IS NOT NULL
+                   AND f.client_id <> '00000000-0000-0000-0000-000000000000'::uuid
                    AND s.target_preview ILIKE $2
                    AND f.created_at >= NOW() - INTERVAL '7 days'",
             )
             .bind(verdict_to_db(verdict))
-            .bind(pattern)
+            .bind(format!("%{host}%"))
             .fetch_one(pool)
             .await
             {
-                if usize::try_from(distinct_clients.max(0)).unwrap_or(0)
-                    >= COMMUNITY_QUORUM_MIN_CLIENTS
-                {
-                    let list_kind = match verdict {
-                        FeedbackVerdict::TruePositive => "BLACKLIST",
-                        FeedbackVerdict::FalsePositive => "WHITELIST",
-                    };
+                let matching_clients =
+                    usize::try_from(row.try_get::<i64, _>("matching_clients").unwrap_or(0).max(0))
+                        .unwrap_or(0);
+                let matching_scans =
+                    usize::try_from(row.try_get::<i64, _>("matching_scans").unwrap_or(0).max(0))
+                        .unwrap_or(0);
+                let opposing_clients =
+                    usize::try_from(row.try_get::<i64, _>("opposing_clients").unwrap_or(0).max(0))
+                        .unwrap_or(0);
+
+                if let Some(target_kind) = evaluate_quorum_promotion(
+                    matching_clients,
+                    matching_scans,
+                    opposing_clients,
+                    is_protected_official(&host),
+                    verdict,
+                ) {
+                    let list_kind = list_kind_to_db(target_kind);
                     let _ = sqlx::query(
                         "INSERT INTO threats (
                             threat_id, list_kind, indicator_type, indicator_value,
@@ -569,6 +611,31 @@ fn is_protected_official(host: &str) -> bool {
     PROTECTED_OFFICIAL_DOMAINS
         .iter()
         .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
+}
+
+#[must_use]
+pub fn evaluate_quorum_promotion(
+    matching_clients: usize,
+    matching_scans: usize,
+    opposing_clients: usize,
+    is_official: bool,
+    verdict: FeedbackVerdict,
+) -> Option<ThreatListKind> {
+    if verdict == FeedbackVerdict::TruePositive && is_official {
+        return None;
+    }
+    if matching_clients < COMMUNITY_QUORUM_MIN_CLIENTS
+        || matching_scans < COMMUNITY_QUORUM_MIN_CLIENTS
+    {
+        return None;
+    }
+    if matching_clients <= opposing_clients.saturating_mul(2) {
+        return None;
+    }
+    Some(match verdict {
+        FeedbackVerdict::TruePositive => ThreatListKind::Blacklist,
+        FeedbackVerdict::FalsePositive => ThreatListKind::Whitelist,
+    })
 }
 
 fn db_err(e: sqlx::Error) -> IntelError {

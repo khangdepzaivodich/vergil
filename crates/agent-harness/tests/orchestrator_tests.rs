@@ -136,7 +136,7 @@ async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() -> TestRe
 }
 
 #[tokio::test]
-async fn orchestrator_returns_explicit_timeout_error_instead_of_fabricating_explainer() {
+async fn orchestrator_degrades_gracefully_when_explainer_times_out() -> TestResult {
     let specialists: Vec<Arc<dyn ScamAgent>> = vec![Arc::new(DelayedAgent {
         kind: AgentKind::Domain,
         delay: Duration::from_millis(50),
@@ -154,8 +154,52 @@ async fn orchestrator_returns_explicit_timeout_error_instead_of_fabricating_expl
     };
 
     let orchestrator = Orchestrator::new(specialists, Arc::new(SlowExplainer), budgets);
+    let report = orchestrator.analyze(&sample_url_request()).await?;
+    assert_eq!(report.risk_level, RiskLevel::Critical);
+    assert_eq!(report.recommended_action, RecommendedAction::OverlayBlock);
+    assert!(report.risk_score >= 85);
+    assert!(!report.headline_vi.is_empty());
+    assert!(!report.explanation_vi.is_empty());
+    assert!(!report.verify_questions.is_empty());
+    let explainer = report
+        .agent_findings
+        .iter()
+        .find(|f| f.agent == AgentKind::Explainer)
+        .ok_or("explainer finding should still be recorded")?;
+    assert!(explainer.timed_out);
+    assert!(explainer
+        .signals
+        .iter()
+        .any(|s| s == "EXPLAINER_DEGRADED_FALLBACK"));
+    Ok(())
+}
+
+struct ConfigErrorExplainer;
+
+#[async_trait]
+impl ExplainerAgent for ConfigErrorExplainer {
+    async fn explain(&self, _input: &ExplainerInput<'_>) -> Result<ExplainerOutput, HarnessError> {
+        Err(HarnessError::Config("missing explainer config".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn orchestrator_still_propagates_explainer_config_error() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![Arc::new(DelayedAgent {
+        kind: AgentKind::Domain,
+        delay: Duration::from_millis(20),
+        score: 90,
+        confidence: 0.95,
+        signals: vec!["LOOKALIKE_BRAND_MOMO".to_owned()],
+        summary_vi: "Tên miền giả mạo MoMo.".to_owned(),
+    })];
+    let orchestrator = Orchestrator::new(
+        specialists,
+        Arc::new(ConfigErrorExplainer),
+        TimeBudgets::default(),
+    );
     let err = orchestrator.analyze(&sample_url_request()).await;
-    assert!(matches!(err, Err(HarnessError::Timeout(_))));
+    assert!(matches!(err, Err(HarnessError::Config(_))));
 }
 
 #[test]

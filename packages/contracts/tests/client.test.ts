@@ -294,6 +294,9 @@ describe("TauriVergilClient & createVergilClient", () => {
       if (cmd === "get_recent_activity") {
         return [];
       }
+      if (cmd === "get_local_scan_image") {
+        return "data:image/png;base64,iVBORw0KGgo=";
+      }
       return undefined;
     });
 
@@ -408,6 +411,9 @@ describe("TauriVergilClient & createVergilClient", () => {
     expect((await desktopClient.setProtectionEnabled(true)).isEnabled).toBe(true);
     expect((await desktopClient.setProtectionMode("STRICT_GUARD")).mode).toBe("STRICT_GUARD");
     expect((await desktopClient.getMonthlyStats()).totalBlocked).toBe(14);
+    expect(
+      await desktopClient.getLocalScanImage("22222222-2222-4222-8222-222222222222"),
+    ).toBe("data:image/png;base64,iVBORw0KGgo=");
     await desktopClient.resolveAlert("22222222-2222-4222-8222-222222222222", "CLOSE_AND_BLOCK");
 
     const scanRes = await desktopClient.createScan({
@@ -418,5 +424,57 @@ describe("TauriVergilClient & createVergilClient", () => {
 
     const autoClient = createVergilClient({ baseUrl: "http://127.0.0.1:8080" });
     expect(autoClient.runtime).toBe("WEB_HTTP");
+  });
+
+  it("uses extended timeout for testLayaConnection and reports clear timeout message", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            reject(init.signal?.reason ?? new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    });
+
+    const shortClient = new HttpVergilClient({
+      baseUrl: "http://127.0.0.1:8080",
+      timeoutMs: 10,
+      maxRetries: 0,
+      fetchImpl: fetchMock,
+    });
+
+    await expect(shortClient.getHealth()).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+      message: expect.stringContaining("Hết thời gian chờ phản hồi"),
+    });
+  });
+
+  it("allows testLayaConnection longer than short default client timeout", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          latencyMs: 30,
+          riskProb: 0.02,
+          category: "benign_routine",
+          message: "OK",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const client = new HttpVergilClient({
+      baseUrl: "http://127.0.0.1:8080",
+      timeoutMs: 10,
+      maxRetries: 0,
+      fetchImpl: fetchMock,
+    });
+
+    const res = await client.testLayaConnection();
+    expect(res.ok).toBe(true);
   });
 });

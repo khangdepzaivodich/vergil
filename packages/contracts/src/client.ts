@@ -96,6 +96,7 @@ export interface DesktopControlClient extends VergilClient {
   setProtectionMode(mode: ProtectionMode): Promise<ProtectionStatus>;
   resolveAlert(scanId: string, action: AlertUserAction): Promise<void>;
   getMonthlyStats(): Promise<MonthlyStats>;
+  getLocalScanImage(scanId: string): Promise<string | null>;
   getActiveBrowser(): Promise<ActiveBrowserSnapshot | null>;
   getRecentActivity(): Promise<BrowserActivityEvent[]>;
 }
@@ -310,6 +311,7 @@ export class HttpVergilClient implements VergilClient {
       body: {},
       schema: TestLayaResponseSchema,
       idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 120_000),
       signal,
     });
   }
@@ -345,8 +347,12 @@ export class HttpVergilClient implements VergilClient {
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
-      const onExternalAbort = () => controller.abort();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort(new Error(`Request timed out after ${effectiveTimeoutMs}ms`));
+      }, effectiveTimeoutMs);
+      const onExternalAbort = () => controller.abort(params.signal?.reason);
       params.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
       try {
@@ -401,10 +407,16 @@ export class HttpVergilClient implements VergilClient {
           await sleep(this.retryDelayMs * attempt);
           continue;
         }
+        const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+        const fallbackMessage = timedOut
+          ? `Hết thời gian chờ phản hồi (${timeoutSeconds}s). Nếu hệ thống đang tải mô hình lần đầu, hãy đợi thêm rồi thử lại.`
+          : err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : "Network request failed";
         throw new VergilApiError({
           status: 0,
           code: "NETWORK_ERROR",
-          message: err instanceof Error ? err.message : "Network request failed",
+          message: fallbackMessage,
           requestId,
         });
       } finally {
@@ -546,6 +558,15 @@ export class TauriVergilClient implements DesktopControlClient {
   public async getMonthlyStats(): Promise<MonthlyStats> {
     const raw = await this.invoke<unknown>("get_monthly_stats");
     return MonthlyStatsSchema.parse(raw);
+  }
+
+  public async getLocalScanImage(scanId: string): Promise<string | null> {
+    const raw = await this.invoke<unknown>("get_local_scan_image", { scanId });
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === "string" && raw.startsWith("data:image/")) {
+      return raw;
+    }
+    return null;
   }
 
   public async getActiveBrowser(): Promise<ActiveBrowserSnapshot | null> {

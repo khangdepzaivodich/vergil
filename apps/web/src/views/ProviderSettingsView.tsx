@@ -951,6 +951,15 @@ export function ProviderSettingsView({ client }: Props) {
         )}
       </div>
 
+      {testingLaya && (
+        <div
+          role="status"
+          className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs text-zinc-700"
+        >
+          Đang tải và khởi tạo mô hình Laya cục bộ — lần đầu có thể mất 30–90 giây, vui lòng đợi...
+        </div>
+      )}
+
       {layaTestResult && (
         <div
           role="status"

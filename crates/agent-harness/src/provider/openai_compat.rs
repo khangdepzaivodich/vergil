@@ -58,9 +58,23 @@ impl OpenAiCompatibleProvider {
         })
     }
 
-    fn endpoint_url(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
-        if base.ends_with("/chat/completions") {
+    fn is_bedrock_converse(&self) -> bool {
+        let base = self.config.base_url.trim().trim_end_matches('/');
+        base.contains("bedrock-runtime.")
+            && !base.contains("/openai")
+            && !base.ends_with("/chat/completions")
+    }
+
+    fn endpoint_url(&self, model: &str) -> String {
+        let base = self.config.base_url.trim().trim_end_matches('/');
+        if self.is_bedrock_converse() {
+            if base.ends_with("/converse") {
+                base.to_owned()
+            } else {
+                let encoded = encode_bedrock_model_id(model);
+                format!("{base}/model/{encoded}/converse")
+            }
+        } else if base.ends_with("/chat/completions") {
             base.to_owned()
         } else {
             format!("{base}/chat/completions")
@@ -68,6 +82,10 @@ impl OpenAiCompatibleProvider {
     }
 
     fn build_payload(&self, req: &LlmRequest, model: &str) -> Value {
+        if self.is_bedrock_converse() {
+            return build_bedrock_converse_payload(req);
+        }
+
         let user_content = if req.images.is_empty() {
             Value::String(req.user_prompt.clone())
         } else {
@@ -153,7 +171,8 @@ impl OpenAiCompatibleProvider {
         attempt_timeout: Duration,
     ) -> Result<LlmJsonResponse, HarnessError> {
         let started = Instant::now();
-        let url = self.endpoint_url();
+        let url = self.endpoint_url(model);
+        let is_converse = self.is_bedrock_converse();
         let payload = self.build_payload(req, model);
 
         let mut builder = self
@@ -196,21 +215,32 @@ impl OpenAiCompatibleProvider {
             });
         }
 
-        let body: ChatCompletionResponse = response
-            .json()
-            .await
-            .map_err(|err| HarnessError::InvalidJson(format!("response decode failed: {err}")))?;
-
-        let raw_text = body
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|c| c.message.content.into_text())
-            .ok_or_else(|| {
+        let (raw_text, resp_model) = if is_converse {
+            let body: BedrockConverseResponse = response.json().await.map_err(|err| {
+                HarnessError::InvalidJson(format!("bedrock converse decode failed: {err}"))
+            })?;
+            let text = body.into_text().ok_or_else(|| {
                 HarnessError::InvalidJson(
-                    "completion response missing choices[0].message.content".to_owned(),
+                    "bedrock converse response missing output.message.content[].text".to_owned(),
                 )
             })?;
+            (text, None)
+        } else {
+            let body: ChatCompletionResponse = response.json().await.map_err(|err| {
+                HarnessError::InvalidJson(format!("response decode failed: {err}"))
+            })?;
+            let text = body
+                .choices
+                .into_iter()
+                .next()
+                .and_then(|c| c.message.content.into_text())
+                .ok_or_else(|| {
+                    HarnessError::InvalidJson(
+                        "completion response missing choices[0].message.content".to_owned(),
+                    )
+                })?;
+            (text, body.model)
+        };
 
         let value = extract_json_value(&raw_text)?;
         let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
@@ -218,7 +248,7 @@ impl OpenAiCompatibleProvider {
         Ok(LlmJsonResponse {
             value,
             raw_text,
-            model: body.model.unwrap_or_else(|| model.to_owned()),
+            model: resp_model.unwrap_or_else(|| model.to_owned()),
             latency_ms,
         })
     }
@@ -379,4 +409,139 @@ impl MessageContent {
 struct ContentPart {
     #[serde(default)]
     text: Option<String>,
+}
+
+fn encode_bedrock_model_id(model: &str) -> String {
+    model.trim().replace(':', "%3A").replace('/', "%2F")
+}
+
+fn bedrock_image_format(mime_type: &str) -> &'static str {
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => "jpeg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}
+
+fn build_bedrock_converse_payload(req: &LlmRequest) -> Value {
+    let mut blocks = Vec::with_capacity(req.images.len() + 1);
+    blocks.push(json!({ "text": req.user_prompt }));
+    for img in &req.images {
+        blocks.push(json!({
+            "image": {
+                "format": bedrock_image_format(&img.mime_type),
+                "source": {
+                    "bytes": img.base64_data,
+                }
+            }
+        }));
+    }
+
+    json!({
+        "system": [{ "text": req.system_prompt }],
+        "messages": [
+            {
+                "role": "user",
+                "content": blocks,
+            }
+        ],
+        "inferenceConfig": {
+            "temperature": req.temperature,
+            "maxTokens": req.max_tokens,
+        }
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct BedrockConverseResponse {
+    #[serde(default)]
+    output: Option<BedrockConverseOutput>,
+}
+
+impl BedrockConverseResponse {
+    fn into_text(self) -> Option<String> {
+        let parts = self.output?.message?.content;
+        let joined: String = parts
+            .into_iter()
+            .filter_map(|p| p.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BedrockConverseOutput {
+    #[serde(default)]
+    message: Option<BedrockConverseMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BedrockConverseMessage {
+    #[serde(default)]
+    content: Vec<ContentPart>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BedrockConverseResponse, OpenAiCompatibleProvider};
+    use crate::config::{OpenAiCompatConfig, RetryPolicy, TimeBudgets};
+    use crate::provider::{LlmImage, LlmRequest};
+    use std::time::Duration;
+
+    #[test]
+    fn bedrock_converse_builds_encoded_url_and_multimodal_payload() -> Result<(), String> {
+        let provider = OpenAiCompatibleProvider::new(
+            OpenAiCompatConfig {
+                base_url: "https://bedrock-runtime.ap-southeast-1.amazonaws.com".to_owned(),
+                api_key: "bedrock-api-key-test".to_owned(),
+                model: "global.anthropic.claude-haiku-4-5-20251001-v1:0".to_owned(),
+                vision_model: Some("global.anthropic.claude-haiku-4-5-20251001-v1:0".to_owned()),
+                use_json_schema_format: false,
+            },
+            RetryPolicy::default(),
+            TimeBudgets::default(),
+            4,
+            5,
+            Duration::from_secs(15),
+        )
+        .map_err(|e| e.to_string())?;
+
+        assert!(provider.is_bedrock_converse());
+        assert_eq!(
+            provider.endpoint_url("global.anthropic.claude-haiku-4-5-20251001-v1:0"),
+            "https://bedrock-runtime.ap-southeast-1.amazonaws.com/model/global.anthropic.claude-haiku-4-5-20251001-v1%3A0/converse"
+        );
+
+        let mut req = LlmRequest::text_json("sys", "usr", Duration::from_secs(2));
+        req.images.push(LlmImage {
+            mime_type: "image/jpeg".to_owned(),
+            base64_data: "AAAA".to_owned(),
+        });
+        let payload =
+            provider.build_payload(&req, "global.anthropic.claude-haiku-4-5-20251001-v1:0");
+        assert_eq!(payload["system"][0]["text"], "sys");
+        assert_eq!(payload["messages"][0]["content"][0]["text"], "usr");
+        assert_eq!(
+            payload["messages"][0]["content"][1]["image"]["format"],
+            "jpeg"
+        );
+        assert_eq!(
+            payload["messages"][0]["content"][1]["image"]["source"]["bytes"],
+            "AAAA"
+        );
+        assert!(payload["inferenceConfig"]["maxTokens"].as_u64().is_some());
+
+        let parsed: BedrockConverseResponse = serde_json::from_str(
+            r#"{"output":{"message":{"content":[{"text":"{\"ok\":true}"}]}}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(parsed.into_text().as_deref(), Some("{\"ok\":true}"));
+        Ok(())
+    }
 }

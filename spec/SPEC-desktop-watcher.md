@@ -127,9 +127,9 @@ apps/desktop/
 
 ## Boundaries
 
-- **Always:** Chỉ đọc (read-only) thư mục `Downloads` và `Zalo Received Files`; tôn trọng trạng thái tắt bảo vệ (`isEnabled = false` phải dừng hoàn toàn việc gửi dữ liệu đi quét); gắn header `X-Entry-Point: DESKTOP_APP`.
+- **Always:** Chỉ đọc (read-only) khi quét nền thư mục `Downloads` và `Zalo Received Files`; tôn trọng trạng thái tắt bảo vệ (`isEnabled = false` phải dừng hoàn toàn việc gửi dữ liệu đi quét); gắn header `X-Entry-Point: DESKTOP_APP`.
 - **Ask first:** Thêm Tauri plugin cần quyền hệ thống cao (filesystem rộng, shell execute), hoặc thay đổi phím tắt mặc định `Alt+Q`.
-- **Never:** Tự ý xóa/đổi tên file trong máy người dùng; gửi toàn bộ nội dung clipboard nhạy cảm không lọc lên mạng; ghi log nội dung clipboard/ảnh chụp gốc; cướp focus bàn phím khi mức rủi ro là `LOW` hoặc `MEDIUM` (`TOAST_WARN`).
+- **Never:** Tự ý xóa vĩnh viễn hoặc tự động xóa/đổi tên file trong máy người dùng khi không có xác nhận rõ ràng (chỉ cho phép chuyển đúng tệp vừa bị cảnh báo `FILE_DOWNLOAD` vào Thùng rác `Recycle Bin` khi người dùng bấm xác nhận 2 bước qua `move_alert_file_to_trash`); gửi toàn bộ nội dung clipboard nhạy cảm không lọc lên mạng; ghi log nội dung clipboard/ảnh chụp gốc; cướp focus bàn phím khi mức rủi ro là `LOW` hoặc `MEDIUM` (`TOAST_WARN`).
 
 ## Success Criteria
 

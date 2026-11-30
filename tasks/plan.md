@@ -9,7 +9,7 @@ Source specs:
 
 Phần lõi Backend/AI của Khang (4 crates `shared-contract`, `agent-harness` + embedded local `laya-rs2`, `scam-detectors`, `feedback-intel` + PostgreSQL 16), Active Browser Watcher (Windows UIA + Z-order), và khung giao diện Light Theme (`MonitorView`, `HistoryView`, `ProviderSettingsView`) đã hoàn tất và qua toàn bộ gates + E2E thật.
 
-Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS — đã hoàn tất 100% phần `desktop-watcher` (Tasks 1–8 + `SPEC-desktop-watcher.md` `implemented`), Task 9 (`HistoryView` `MonthlyStats` + regression gates + `capability-map.md`), và nhãn nút `OverlayView` theo `channel`; còn unit test `AlertViews.test.tsx` (Task 3), E2E live có AI key (Checkpoint 2–3), và review cuối với Khang.**
+Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watcher` và `ui-web-demo` thành các **lát cắt dọc (vertical slices)** độc lập, mỗi task `<= 5` file, có checkpoint kiểm chứng rõ ràng sau từng phase. **Trạng thái plan: IN PROGRESS (code complete) — đã hoàn tất 100% code và unit/CI tests cho `desktop-watcher` (Tasks 1–8 + hàng đợi cảnh báo `VecDeque` + chuyển tệp vào Thùng rác có xác nhận + lưu ảnh chụp cục bộ SQLite `local_scan_images`), `ui-web-demo` (Task 3 Vitest `AlertViews.test.tsx`, Task 9 `HistoryView` lọc/phân trang/`MonthlyStats` + xem lại ảnh chụp cục bộ, Web Demo `MonitorView` quét URL/Chat/Ảnh, `OverlayView`, `ToastView`), và nâng cấp backend/AI (Amazon Bedrock Converse, hiệu chỉnh prompt `FormVisualAgent`, `Safe Public HTML Fetcher` `HTML_FETCH_ENABLED`); còn E2E live trên app thực tế (Checkpoint 2–3), build/cài NSIS `.exe` (`US-06`), và review cuối với Khang.**
 
 ## Architecture Decisions
 
@@ -52,7 +52,7 @@ Plan này chia nhỏ **phần năng lực MVP còn lại** của `desktop-watche
 
 ### Checkpoint 3: After Tasks 6–7
 - [ ] `Alt+Q` chụp vùng khung chat/bill giả MoMo trên Windows 11 → gọi Vision `FormVisualAgent` và hiển thị cảnh báo + câu hỏi kiểm chứng
-- [ ] Xác nhận ảnh chụp gốc không lưu xuống ổ đĩa, DB hay log
+- [ ] Xác nhận ảnh chụp gốc không xuất hiện trong log hoặc PostgreSQL server *(trên thiết bị người dùng chỉ lưu tối đa 100 ảnh chụp cục bộ trong SQLite `local_scan_images` để xem lại trong Lịch sử)*
 
 ### Phase 4: Local SQLite History, Community Sync & Monthly Stats (`US-24`, `US-27`)
 - [x] Task 8: Add local `rusqlite` store for offline history, community threat delta sync (`GET /api/v1/threats`), and real `get_monthly_stats`

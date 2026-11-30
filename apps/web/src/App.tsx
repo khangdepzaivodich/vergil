@@ -28,6 +28,16 @@ const PAGE_TITLES: Record<NavTab, string> = {
 
 export function App() {
   const [hashRoute, setHashRoute] = useState<string>(() => window.location.hash);
+  const inDesktop = isTauriRuntime();
+  const client = useMemo(
+    () =>
+      createVergilClient(
+        inDesktop
+          ? { baseUrl: API_BASE_URL, tauriInvoke: invoke }
+          : { baseUrl: API_BASE_URL },
+      ),
+    [inDesktop],
+  );
 
   useEffect(() => {
     const onHashChange = () => setHashRoute(window.location.hash);
@@ -36,7 +46,7 @@ export function App() {
   }, []);
 
   if (hashRoute.startsWith("#/overlay")) {
-    return <OverlayView />;
+    return <OverlayView client={client} />;
   }
   if (hashRoute.startsWith("#/toast")) {
     return <ToastView />;
@@ -48,20 +58,16 @@ export function App() {
     return <SnipView />;
   }
 
-  return <MainShell />;
+  return <MainShell client={client} inDesktop={inDesktop} />;
 }
 
-function MainShell() {
-  const inDesktop = isTauriRuntime();
-  const client = useMemo(
-    () =>
-      createVergilClient(
-        inDesktop
-          ? { baseUrl: API_BASE_URL, tauriInvoke: invoke }
-          : { baseUrl: API_BASE_URL },
-      ),
-    [inDesktop],
-  );
+function MainShell({
+  client,
+  inDesktop,
+}: {
+  client: ReturnType<typeof createVergilClient>;
+  inDesktop: boolean;
+}) {
   const desktopClient = inDesktop ? (client as DesktopControlClient) : null;
 
   const [activeTab, setActiveTab] = useState<NavTab>("monitor");

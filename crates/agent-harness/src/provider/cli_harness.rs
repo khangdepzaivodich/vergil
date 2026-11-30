@@ -243,6 +243,7 @@ fn standard_install_candidates(kind: CliHarnessKind) -> Vec<PathBuf> {
                     out.push(local.join("Programs").join("agy").join("agy.exe"));
                 }
                 if let Some(home) = &user_profile {
+                    out.push(home.join(".gemini").join("bin").join("agy.exe"));
                     out.push(home.join(".local").join("bin").join("agy.exe"));
                 }
             }
@@ -280,6 +281,9 @@ fn standard_install_candidates(kind: CliHarnessKind) -> Vec<PathBuf> {
         };
         for name in names {
             if let Some(h) = &home {
+                if kind == CliHarnessKind::Antigravity {
+                    out.push(h.join(".gemini").join("bin").join(name));
+                }
                 out.push(h.join(".local").join("bin").join(name));
             }
             out.push(PathBuf::from("/usr/local/bin").join(name));
@@ -992,4 +996,25 @@ fn record_cli_metrics(provider: &str, outcome: &str, started: Instant) {
         "outcome" => outcome.to_owned(),
     )
     .record(started.elapsed().as_secs_f64());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{standard_install_candidates, CliHarnessKind};
+    use std::path::PathBuf;
+
+    #[test]
+    fn antigravity_candidates_include_dot_gemini_bin_location() {
+        let candidates = standard_install_candidates(CliHarnessKind::Antigravity);
+        let expected_suffix = if cfg!(windows) {
+            PathBuf::from(".gemini").join("bin").join("agy.exe")
+        } else {
+            PathBuf::from(".gemini").join("bin").join("agy")
+        };
+        assert!(
+            candidates.iter().any(|p| p.ends_with(&expected_suffix)),
+            "expected candidates {candidates:?} to include suffix {}",
+            expected_suffix.display()
+        );
+    }
 }

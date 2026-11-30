@@ -3,15 +3,19 @@ import {
   ArrowRight,
   ChevronDown,
   Globe,
+  ImageUp,
   Loader2,
+  MessageSquare,
+  Search,
   ShieldCheck,
   ShieldOff,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  VergilApiError,
   type ActiveBrowserSnapshot,
   type BrowserActivityEvent,
   type DesktopControlClient,
@@ -35,6 +39,25 @@ interface Props {
 }
 
 type FilterCategory = "ALL" | "RISK" | "BYPASSED";
+type ManualDemoTab = "URL" | "CHAT_TEXT" | "CHAT_IMAGE";
+
+const MAX_DEMO_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error("Không đọc được tệp ảnh."));
+        return;
+      }
+      const commaIdx = reader.result.indexOf(",");
+      resolve(commaIdx >= 0 ? reader.result.slice(commaIdx + 1) : reader.result);
+    };
+    reader.onerror = () => reject(new Error("Không đọc được tệp ảnh."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
   const TRIAGE_SOURCE_LABEL: Record<TriageSource, string> = {
@@ -43,7 +66,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
     LAYA_SYSTEM_ONE: "Laya",
   };
   const [status, setStatus] = useState<ProtectionStatus>({
-    isEnabled: true,
+    isEnabled: desktopClient !== null,
     mode: "STRICT_GUARD",
     backendConnected: true,
   });
@@ -54,6 +77,17 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
   const [activity, setActivity] = useState<BrowserActivityEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterCategory>("ALL");
+
+  // Web Demo interactive manual scan state
+  const [demoTab, setDemoTab] = useState<ManualDemoTab>("URL");
+  const [demoUrl, setDemoUrl] = useState("");
+  const [demoChatText, setDemoChatText] = useState("");
+  const [demoImageBase64, setDemoImageBase64] = useState<string | null>(null);
+  const [demoImageName, setDemoImageName] = useState<string | null>(null);
+  const [demoImageNote, setDemoImageNote] = useState("");
+  const [demoScanning, setDemoScanning] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoResult, setDemoResult] = useState<ScanReport | null>(null);
 
   useEffect(() => {
     if (!desktopClient) return;
@@ -132,6 +166,86 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
     setStatus(next);
   }
 
+  async function handleDemoImageChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setDemoImageBase64(null);
+      setDemoImageName(null);
+      return;
+    }
+    if (file.size > MAX_DEMO_IMAGE_BYTES) {
+      setDemoError("Ảnh tải lên vượt quá giới hạn 5 MB.");
+      setDemoImageBase64(null);
+      setDemoImageName(null);
+      return;
+    }
+    try {
+      const b64 = await readFileAsBase64(file);
+      setDemoError(null);
+      setDemoImageBase64(b64);
+      setDemoImageName(file.name);
+    } catch (err: unknown) {
+      setDemoError(err instanceof Error ? err.message : "Không thể đọc tệp ảnh.");
+    }
+  }
+
+  async function handleDemoScanSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (demoScanning) return;
+    setDemoError(null);
+
+    try {
+      let report: ScanReport;
+      setDemoScanning(true);
+      if (demoTab === "URL") {
+        const trimmedUrl = demoUrl.trim();
+        if (!trimmedUrl) {
+          setDemoError("Vui lòng nhập đường dẫn URL (http:// hoặc https://).");
+          setDemoScanning(false);
+          return;
+        }
+        report = await client.createScan({
+          channel: "WEB_URL",
+          input: { type: "URL", url: trimmedUrl },
+        });
+      } else if (demoTab === "CHAT_TEXT") {
+        const trimmedText = demoChatText.trim();
+        if (!trimmedText) {
+          setDemoError("Vui lòng dán nội dung tin nhắn cần kiểm tra.");
+          setDemoScanning(false);
+          return;
+        }
+        report = await client.createScan({
+          channel: "CHAT_TEXT",
+          input: { type: "CHAT", text: trimmedText },
+        });
+      } else {
+        if (!demoImageBase64) {
+          setDemoError("Vui lòng chọn một ảnh chụp đoạn chat hoặc hóa đơn.");
+          setDemoScanning(false);
+          return;
+        }
+        report = await client.createScan({
+          channel: "CHAT_IMAGE",
+          input: {
+            type: "CHAT",
+            imageBase64: demoImageBase64,
+            ...(demoImageNote.trim().length > 0 ? { text: demoImageNote.trim() } : {}),
+          },
+        });
+      }
+      setDemoResult(report);
+    } catch (err: unknown) {
+      if (err instanceof VergilApiError) {
+        setDemoError(`${err.code}: ${err.message}`);
+      } else {
+        setDemoError(err instanceof Error ? err.message : "Không thể kiểm tra nội dung.");
+      }
+    } finally {
+      setDemoScanning(false);
+    }
+  }
+
   // 1. Metrics calculations
   const totalScanned = activity.length;
   const threatsDetected = useMemo(() => {
@@ -144,7 +258,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
     ).length;
   }, [activity]);
 
-  const activeBrowserDisplay = activeBrowser?.browserName ?? (desktopClient ? "Chờ mở..." : "Chưa kết nối");
+  const activeBrowserDisplay = activeBrowser?.browserName ?? (desktopClient ? "Chờ mở..." : "Chế độ Web");
 
   // Filtered activity list
   const filteredActivity = useMemo(() => {
@@ -163,37 +277,49 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-zinc-200 bg-white px-5 py-4">
         <div className="flex items-center gap-3.5">
           <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
-            {status.isEnabled ? (
-              <>
-                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
-                </span>
-                <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
-              </>
+            {desktopClient ? (
+              status.isEnabled ? (
+                <>
+                  <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
+                  </span>
+                  <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
+                </>
+              ) : (
+                <ShieldOff className="h-5 w-5 text-zinc-400" aria-hidden="true" />
+              )
             ) : (
-              <ShieldOff className="h-5 w-5 text-zinc-400" aria-hidden="true" />
+              <Globe className="h-5 w-5 text-zinc-700" aria-hidden="true" />
             )}
           </div>
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-[14px] font-semibold text-zinc-900">
-                {status.isEnabled ? "Bảo vệ thời gian thực" : "Tạm dừng giám sát"}
+                {desktopClient
+                  ? status.isEnabled
+                    ? "Bảo vệ thời gian thực"
+                    : "Tạm dừng giám sát"
+                  : "Chế độ Web Demo"}
               </h2>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium tracking-wide uppercase ${
-                  status.isEnabled
-                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                    : "bg-zinc-200 text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300"
+                  desktopClient
+                    ? status.isEnabled
+                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                      : "bg-zinc-200 text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300"
+                    : "bg-zinc-100 text-zinc-700"
                 }`}
               >
-                {status.isEnabled ? "Đang bật" : "Tắt"}
+                {desktopClient ? (status.isEnabled ? "Đang bật" : "Tắt") : "Web Demo"}
               </span>
             </div>
             <p className="text-xs text-zinc-500">
-              {activeBrowser?.host
-                ? `Đang soi: ${activeBrowser.browserName} · ${activeBrowser.host}`
-                : "Phát hiện URL trình duyệt và cảnh báo lừa đảo"}
+              {desktopClient
+                ? activeBrowser?.host
+                  ? `Đang soi: ${activeBrowser.browserName} · ${activeBrowser.host}`
+                  : "Phát hiện URL trình duyệt và cảnh báo lừa đảo"
+                : "Giám sát nền chỉ khả dụng trên ứng dụng Windows · Có thể kiểm tra URL, tin nhắn, hoặc ảnh ngay bên dưới"}
             </p>
           </div>
         </div>
@@ -222,6 +348,177 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
           </div>
         )}
       </section>
+
+      {/* Web Demo Interactive Manual Scan (US-15) */}
+      {!desktopClient && (
+        <section
+          aria-label="Kiểm tra nhanh trên Web Demo"
+          className="space-y-4 rounded-lg border border-zinc-200 bg-white p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900">
+                Kiểm tra thủ công (Web Demo)
+              </h3>
+              <p className="text-xs text-zinc-500">
+                Nhập đường dẫn, đoạn chat đáng ngờ hoặc tải ảnh chụp hóa đơn để hệ thống đa tác tử phân tích.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setDemoTab("URL");
+                  setDemoError(null);
+                }}
+                aria-pressed={demoTab === "URL"}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  demoTab === "URL" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>URL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDemoTab("CHAT_TEXT");
+                  setDemoError(null);
+                }}
+                aria-pressed={demoTab === "CHAT_TEXT"}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  demoTab === "CHAT_TEXT" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tin nhắn</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDemoTab("CHAT_IMAGE");
+                  setDemoError(null);
+                }}
+                aria-pressed={demoTab === "CHAT_IMAGE"}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  demoTab === "CHAT_IMAGE" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                <ImageUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Ảnh chụp</span>
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleDemoScanSubmit(e)} className="space-y-3">
+            {demoTab === "URL" && (
+              <div className="space-y-1">
+                <label htmlFor="demo-scan-url" className="block text-xs font-medium text-zinc-700">
+                  Đường dẫn trang web
+                </label>
+                <input
+                  id="demo-scan-url"
+                  type="url"
+                  value={demoUrl}
+                  onChange={(e) => setDemoUrl(e.target.value)}
+                  placeholder="https://momo-vn.com/qua-tang"
+                  className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {demoTab === "CHAT_TEXT" && (
+              <div className="space-y-1">
+                <label htmlFor="demo-scan-chat" className="block text-xs font-medium text-zinc-700">
+                  Nội dung tin nhắn
+                </label>
+                <textarea
+                  id="demo-scan-chat"
+                  rows={4}
+                  value={demoChatText}
+                  onChange={(e) => setDemoChatText(e.target.value)}
+                  placeholder="Dán đoạn hội thoại Zalo, Telegram, SMS đáng ngờ..."
+                  className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {demoTab === "CHAT_IMAGE" && (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label htmlFor="demo-scan-image" className="block text-xs font-medium text-zinc-700">
+                    Ảnh chụp màn hình / hóa đơn (PNG, JPG, WebP ≤ 5 MB)
+                  </label>
+                  <input
+                    id="demo-scan-image"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => void handleDemoImageChange(e)}
+                    className="block w-full text-xs text-zinc-700 file:mr-3 file:rounded-md file:border file:border-zinc-300 file:bg-zinc-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-800 hover:file:bg-zinc-100"
+                  />
+                  {demoImageName && (
+                    <p className="font-mono text-[11px] text-zinc-500">Đã chọn: {demoImageName}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="demo-scan-image-note" className="block text-xs font-medium text-zinc-700">
+                    Ngữ cảnh kèm theo (tùy chọn)
+                  </label>
+                  <input
+                    id="demo-scan-image-note"
+                    type="text"
+                    value={demoImageNote}
+                    onChange={(e) => setDemoImageNote(e.target.value)}
+                    placeholder="Ví dụ: Người lạ gửi ảnh hóa đơn chuyển khoản yêu cầu bấm link..."
+                    className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="submit"
+                disabled={demoScanning}
+                className="btn-accent inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium disabled:opacity-50"
+              >
+                {demoScanning ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Đang phân tích...</span>
+                  </>
+                ) : (
+                  <>
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Kiểm tra ngay</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {demoError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900"
+            >
+              <span>{demoError}</span>
+              <button
+                type="button"
+                onClick={onOpenProviders}
+                className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-800 hover:bg-rose-100"
+              >
+                <span>Kết nối AI</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {demoResult && <ScanResultCard report={demoResult} client={client} />}
+        </section>
+      )}
 
       {/* Mode Configuration Card */}
       {desktopClient && (

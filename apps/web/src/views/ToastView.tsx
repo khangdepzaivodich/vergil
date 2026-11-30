@@ -218,6 +218,18 @@ export function ToastView({
         <p className="line-clamp-2 text-xs leading-relaxed text-zinc-600">
           {report.explanationVi}
         </p>
+
+        {report.reasonsVi.length > 0 && (
+          <p className="line-clamp-1 text-[11px] font-medium text-zinc-700">
+            • {report.reasonsVi[0]}
+          </p>
+        )}
+
+        {report.verifyQuestions.length > 0 && (
+          <p className="line-clamp-1 rounded border border-amber-200 bg-amber-50/70 px-2 py-1 text-[11px] text-amber-900">
+            Kiểm chứng: {report.verifyQuestions[0]?.questionVi}
+          </p>
+        )}
       </div>
 
       <div className="flex items-center justify-end gap-2 pt-2">

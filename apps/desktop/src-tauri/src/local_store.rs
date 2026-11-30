@@ -18,6 +18,8 @@ const MAX_THREAT_SYNC_PAGES: u32 = 100;
 const CURSOR_KEY_THREATS: &str = "threats_updated_after";
 const SETTING_PROTECTION_ENABLED: &str = "protection_enabled";
 const SETTING_PROTECTION_MODE: &str = "protection_mode";
+const MAX_LOCAL_SCAN_IMAGES: i64 = 100;
+const MAX_LOCAL_SCAN_IMAGE_B64_LEN: usize = 7_000_000;
 
 pub struct LocalStore {
     conn: Mutex<Connection>,
@@ -79,6 +81,55 @@ impl LocalStore {
         )
         .map_err(|e| format!("Failed persisting local scan: {e}"))?;
         Ok(())
+    }
+
+    pub fn save_scan_image(&self, scan_id: Uuid, raw_base64: &str) -> Result<(), String> {
+        let Some((mime_type, pure_b64)) = normalize_image_payload(raw_base64) else {
+            return Err("Invalid or oversized image payload".to_owned());
+        };
+        let created_at = Utc::now().to_rfc3339();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+
+        conn.execute(
+            "INSERT OR REPLACE INTO local_scan_images (
+                scan_id, mime_type, image_base64, created_at
+            ) VALUES (?1, ?2, ?3, ?4)",
+            params![scan_id.to_string(), mime_type, pure_b64, created_at],
+        )
+        .map_err(|e| format!("Failed persisting local scan image: {e}"))?;
+
+        conn.execute(
+            "DELETE FROM local_scan_images
+             WHERE scan_id NOT IN (
+                 SELECT scan_id FROM local_scan_images
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?1
+             )",
+            params![MAX_LOCAL_SCAN_IMAGES],
+        )
+        .map_err(|e| format!("Failed pruning old local scan images: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_scan_image(&self, scan_id: Uuid) -> Result<Option<String>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT mime_type, image_base64 FROM local_scan_images WHERE scan_id = ?1",
+                params![scan_id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed reading local scan image: {e}"))?;
+
+        Ok(row.map(|(mime, b64)| format!("data:{mime};base64,{b64}")))
     }
 
     pub fn list_scans(
@@ -546,10 +597,55 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             host TEXT PRIMARY KEY,
             report_json TEXT NOT NULL,
             blocked_at TEXT NOT NULL
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS local_scan_images (
+            scan_id TEXT PRIMARY KEY,
+            mime_type TEXT NOT NULL,
+            image_base64 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_scan_images_created_desc
+            ON local_scan_images (created_at DESC);",
     )
     .map_err(|e| format!("Failed initializing SQLite schema: {e}"))?;
     Ok(())
+}
+
+fn normalize_image_payload(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_LOCAL_SCAN_IMAGE_B64_LEN {
+        return None;
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("data:") {
+        if let Some((mime, b64)) = rest.split_once(";base64,") {
+            let mime_lower = mime.trim().to_ascii_lowercase();
+            let valid_mime = matches!(
+                mime_lower.as_str(),
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            );
+            let b64_trimmed = b64.trim();
+            if valid_mime && !b64_trimmed.is_empty() {
+                return Some((mime_lower, b64_trimmed.to_owned()));
+            }
+            return None;
+        }
+        return None;
+    }
+
+    let inferred_mime = if trimmed.starts_with("iVBOR") {
+        "image/png"
+    } else if trimmed.starts_with("/9j/") {
+        "image/jpeg"
+    } else if trimmed.starts_with("UklGR") {
+        "image/webp"
+    } else if trimmed.starts_with("R0lGOD") {
+        "image/gif"
+    } else {
+        "image/png"
+    };
+    Some((inferred_mime.to_owned(), trimmed.to_owned()))
 }
 
 fn domain_candidates(normalized_host: &str) -> Vec<&str> {
@@ -1062,5 +1158,62 @@ mod tests {
         let loaded = store.load_blocked_hosts();
         assert!(!loaded.contains_key("www.momo.vn"));
         assert!(loaded.contains_key("scam-phish.xyz"));
+    }
+
+    #[test]
+    fn saves_loads_and_prunes_local_scan_images() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        let png_id = Uuid::new_v4();
+        let jpg_id = Uuid::new_v4();
+        let data_url_id = Uuid::new_v4();
+
+        store
+            .save_scan_image(png_id, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
+            .expect("save png image");
+        store
+            .save_scan_image(jpg_id, "/9j/4AAQSkZJRgABAQAAAQABAAD/")
+            .expect("save jpeg image");
+        store
+            .save_scan_image(data_url_id, "data:image/jpeg;base64,/9j/DATAURL")
+            .expect("save data url image");
+
+        assert_eq!(
+            store.get_scan_image(png_id).expect("load png"),
+            Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".to_owned())
+        );
+        assert_eq!(
+            store.get_scan_image(jpg_id).expect("load jpeg"),
+            Some("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/".to_owned())
+        );
+        assert_eq!(
+            store.get_scan_image(data_url_id).expect("load data url"),
+            Some("data:image/jpeg;base64,/9j/DATAURL".to_owned())
+        );
+        assert_eq!(
+            store.get_scan_image(Uuid::new_v4()).expect("missing id"),
+            None
+        );
+
+        let mut inserted_ids = vec![png_id, jpg_id, data_url_id];
+        for _ in 0..102 {
+            let id = Uuid::new_v4();
+            store
+                .save_scan_image(id, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
+                .expect("save retained image");
+            inserted_ids.push(id);
+        }
+
+        // Total 105 inserted -> oldest 5 pruned, latest 100 retained
+        for old_id in &inserted_ids[..5] {
+            assert_eq!(
+                store.get_scan_image(*old_id).expect("query pruned"),
+                None,
+                "expected oldest image {old_id} to be pruned"
+            );
+        }
+        assert!(store
+            .get_scan_image(*inserted_ids.last().expect("last id"))
+            .expect("query newest")
+            .is_some());
     }
 }

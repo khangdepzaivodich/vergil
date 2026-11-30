@@ -11,12 +11,20 @@ import { RiskBadge } from "./RiskBadge.js";
 interface Props {
   report: ScanReport;
   client: VergilClient;
+  previewImageSrc?: string | null;
+  previewImageLoading?: boolean;
 }
 
-export function ScanResultCard({ report, client }: Props) {
+export function ScanResultCard({
+  report,
+  client,
+  previewImageSrc,
+  previewImageLoading = false,
+}: Props) {
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
+  const [imageExpanded, setImageExpanded] = useState(false);
 
   async function handleCopy() {
     await navigator.clipboard.writeText(report.shareableSummaryVi);
@@ -67,6 +75,53 @@ export function ScanResultCard({ report, client }: Props) {
             {report.targetPreview}
           </p>
         </div>
+
+        {previewImageLoading && (
+          <div
+            role="status"
+            aria-label="Đang tải ảnh chụp cục bộ"
+            className="h-40 animate-pulse rounded-md bg-zinc-100"
+          />
+        )}
+
+        {!previewImageLoading && previewImageSrc && (
+          <div className="space-y-2 rounded-md border border-zinc-200 bg-zinc-50 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                Ảnh chụp đã lưu cục bộ trên máy
+              </span>
+              <button
+                type="button"
+                onClick={() => setImageExpanded((v) => !v)}
+                className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                {imageExpanded ? "Thu nhỏ" : "Phóng to"}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setImageExpanded((v) => !v)}
+              aria-label={imageExpanded ? "Thu nhỏ ảnh chụp" : "Phóng to ảnh chụp"}
+              className={`block w-full text-left ${imageExpanded ? "cursor-zoom-out" : "cursor-zoom-in"}`}
+            >
+              <img
+                src={previewImageSrc}
+                alt="Ảnh chụp màn hình đã quét"
+                className={
+                  imageExpanded
+                    ? "max-h-[75vh] w-full rounded bg-zinc-50 object-contain"
+                    : "max-h-64 w-auto max-w-full rounded bg-zinc-50 object-contain"
+                }
+              />
+            </button>
+          </div>
+        )}
+
+        {report.channel === "CHAT_IMAGE" && !previewImageLoading && !previewImageSrc && (
+          <p className="text-xs text-zinc-500">
+            Không có ảnh xem trước cục bộ cho lượt quét này (ảnh chụp chỉ được lưu cục bộ trên thiết bị từ các lượt quét mới).
+          </p>
+        )}
 
         {report.reasonsVi.length > 0 && (
           <div className="space-y-1.5">
