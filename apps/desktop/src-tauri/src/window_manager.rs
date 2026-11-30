@@ -10,10 +10,10 @@ const OVERLAY_ROUTE: &str = "index.html#/overlay";
 const TOAST_ROUTE: &str = "index.html#/toast";
 
 const OVERLAY_WIDTH: f64 = 640.0;
-const OVERLAY_HEIGHT: f64 = 540.0;
+const OVERLAY_HEIGHT: f64 = 580.0;
 
 const TOAST_WIDTH: u32 = 420;
-const TOAST_HEIGHT: u32 = 210;
+const TOAST_HEIGHT: u32 = 250;
 const TOAST_MARGIN: i32 = 16;
 const TOAST_TASKBAR_OFFSET: i32 = 56;
 
@@ -79,6 +79,17 @@ pub fn present_scan_alert(
     target_hwnd: Option<isize>,
     host: Option<&str>,
 ) -> AlertPresentation {
+    present_scan_alert_with_file(app, state, report, target_hwnd, host, None)
+}
+
+pub fn present_scan_alert_with_file(
+    app: &AppHandle,
+    state: &DesktopRuntimeState,
+    report: &ScanReport,
+    target_hwnd: Option<isize>,
+    host: Option<&str>,
+    file_path: Option<PathBuf>,
+) -> AlertPresentation {
     let presentation = decide_alert_presentation(
         report.recommended_action,
         state.protection_mode(),
@@ -96,19 +107,27 @@ pub fn present_scan_alert(
         return AlertPresentation::None;
     }
 
-    state.set_pending_alert(Some(PendingAlert {
+    let (front_info, was_empty) = state.enqueue_pending_alert(PendingAlert {
         report: report.clone(),
         target_hwnd,
         host: host.map(str::to_owned),
-    }));
-    let _ = app.emit("vergil://alert-updated", report);
+        file_path,
+    });
+    let _ = app.emit("vergil://alert-queue-updated", &front_info);
+    let _ = app.emit("vergil://alert-updated", &front_info.report);
 
     match presentation {
         AlertPresentation::Overlay => {
             if let Some(toast) = app.get_webview_window(TOAST_WINDOW_LABEL) {
                 let _ = toast.close();
             }
-            open_or_show_overlay(app);
+            if was_empty
+                || !app
+                    .get_webview_window(OVERLAY_WINDOW_LABEL)
+                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+            {
+                open_or_show_overlay(app);
+            }
         }
         AlertPresentation::Toast => {
             open_or_show_toast(app);
@@ -129,12 +148,14 @@ pub fn present_manual_scan_result(
         return presentation;
     }
 
-    state.set_pending_alert(Some(PendingAlert {
+    let (front_info, _) = state.enqueue_pending_alert(PendingAlert {
         report: report.clone(),
         target_hwnd: None,
         host: None,
-    }));
-    let _ = app.emit("vergil://alert-updated", report);
+        file_path: None,
+    });
+    let _ = app.emit("vergil://alert-queue-updated", &front_info);
+    let _ = app.emit("vergil://alert-updated", &front_info.report);
     open_or_show_toast(app);
     AlertPresentation::Toast
 }

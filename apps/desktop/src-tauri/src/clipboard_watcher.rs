@@ -298,6 +298,7 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
                         state.local_store().map(Arc::as_ref),
                     ) {
                         state.record_local_scan(&report);
+                        state.record_local_scan_image(report.scan_id, &b64);
                         let _ = app.emit("vergil://scan-completed", &report);
                         crate::window_manager::present_scan_alert(
                             &app, &state, &report, None, None,
@@ -332,6 +333,13 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
 
             if let Ok(report) = post_chat_scan(&state, &scan_req).await {
                 state.record_local_scan(&report);
+                if let ScanInput::Chat {
+                    image_base64: Some(ref b64),
+                    ..
+                } = scan_req.input
+                {
+                    state.record_local_scan_image(report.scan_id, b64);
+                }
                 let _ = app.emit("vergil://scan-completed", &report);
                 crate::window_manager::present_scan_alert(&app, &state, &report, None, None);
             }

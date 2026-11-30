@@ -729,6 +729,7 @@ pub async fn complete_snip_capture(
         runtime_state.local_store().map(Arc::as_ref),
     ) {
         runtime_state.record_local_scan(&report);
+        runtime_state.record_local_scan_image(report.scan_id, &b64);
         let _ = app.emit("vergil://scan-completed", &report);
         crate::window_manager::present_manual_scan_result(&app, &runtime_state, &report);
         return Ok(report);
@@ -763,6 +764,13 @@ pub async fn complete_snip_capture(
         Ok(report) => {
             runtime_state.set_backend_connected(true);
             runtime_state.record_local_scan(&report);
+            if let ScanInput::Chat {
+                image_base64: Some(ref b64),
+                ..
+            } = scan_req.input
+            {
+                runtime_state.record_local_scan_image(report.scan_id, b64);
+            }
             let _ = app.emit("vergil://scan-completed", &report);
             crate::window_manager::present_manual_scan_result(&app, &runtime_state, &report);
             Ok(report)

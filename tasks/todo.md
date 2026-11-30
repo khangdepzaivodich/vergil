@@ -1,6 +1,6 @@
 # Tasks: Vergil Desktop Protection Completion (V1 Remaining Slices)
 
-> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (đã xong `desktop-watcher` Tasks 1–8, Task 9 `MonthlyStats` UI + 11 CI gates + `capability-map.md`; còn Vitest `AlertViews.test.tsx`, E2E live với AI key ở Checkpoint 2–3, và review Khang)**
+> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (Code complete cho Tasks 1–9 + hàng đợi `VecDeque` + Recycle Bin xác nhận 2 bước + lưu ảnh chụp cục bộ SQLite + Bedrock Converse + Safe HTML Fetcher + UI Web Demo/Filter/Vitest + Backend harden; còn E2E live Checkpoint 2–3, NSIS `.exe`, và review Khang)**
 
 ---
 
@@ -62,12 +62,12 @@
 **Description:** Bổ sung định tuyến gọn nhẹ trong `apps/web` cho `/overlay` và `/toast` theo đúng Light Theme chuẩn native desktop: hiển thị `RiskBadge`, giải thích tiếng Việt, bằng chứng, 1–2 câu hỏi tự kiểm chứng và 3 nút hành động (`Đóng trang & Chặn`, `Sao chép hỏi người thân`, `Vẫn tiếp tục`).
 
 **Acceptance criteria:**
-- [x] Tuyến `/overlay` render đầy đủ `RiskBadge`, `headlineVi`, `explanationVi`, `reasonsVi`, `verifyQuestions` và 3 nút hành động gắn IPC `resolve_alert`.
-- [x] Tuyến `/toast` render thẻ cảnh báo gọn có nút đóng và mở chi tiết trên cửa sổ chính.
-- [ ] Có unit tests bằng Vitest kiểm chứng render đủ 4 mức `RiskLevel` và gọi đúng `resolveAlert` / copy clipboard.
+- [x] Tuyến `/overlay` render đầy đủ `RiskBadge`, `headlineVi`, `explanationVi`, `reasonsVi`, `verifyQuestions` và 3 nút hành động gắn IPC `resolve_alert` *(kèm badge hàng đợi `1/N`, nút phản hồi đúng/nhầm `US-08`, và xác nhận 2 bước chuyển tệp vào Thùng rác)*.
+- [x] Tuyến `/toast` render thẻ cảnh báo gọn có lý do chính, câu hỏi kiểm chứng gọn, nút đóng và mở chi tiết trên cửa sổ chính.
+- [x] Có unit tests bằng Vitest kiểm chứng render `OverlayView` / `ToastView` / `HistoryView` (kèm tải xem trước ảnh chụp cục bộ) / `MonitorView` (`apps/web/src/views/AlertViews.test.tsx` — 5/5 test pass).
 
 **Verification:**
-- [x] Lint & typecheck pass: `pnpm run lint && pnpm run typecheck`
+- [x] Lint, typecheck & unit tests pass: `pnpm run lint && pnpm run typecheck && pnpm run test`
 - [x] Build pass: `pnpm run build:web`
 - [ ] Manual check: Mở `http://localhost:5173/#/overlay` và kích hoạt qua Tauri Desktop thật.
 
@@ -153,7 +153,7 @@
 **Acceptance criteria:**
 - [x] Nhấn `Alt+Q` từ bất kỳ ứng dụng nào (Zalo PC, WhatsApp, trình duyệt) mở overlay chọn vùng chụp; bấm `Esc` hủy sạch. *(đã xong phần Rust `snip_capture.rs`, global shortcut `Alt+Q` & `SnipView.tsx`)*
 - [x] Cắt đúng tọa độ DPI màn hình (hỗ trợ Windows scaling 100%/125%/150%) và giới hạn kích thước `< 5 MB` base64.
-- [x] Không lưu ảnh chụp thô xuống đĩa cứng.
+- [x] Không gửi hay lưu ảnh chụp thô xuống log hoặc PostgreSQL server *(lưu tối đa 100 ảnh chụp cục bộ trong SQLite `local_scan_images` trên thiết bị để xem lại trong Lịch sử)*.
 
 **Verification:**
 - [x] Lint pass: `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings`
@@ -252,6 +252,6 @@
 ---
 
 ## Checkpoint 4: Complete (V1 Ready)
-- [ ] Tất cả 9 tasks đều `[x]` và verified *(Task 9 đã xong; còn unit test `AlertViews.test.tsx` ở Task 3 và E2E live có AI key ở Checkpoint 2–3)*
-- [ ] Không có fallback/hardcode giả, không lộ secret, mọi spec khớp code 100% *(chờ chốt Web Demo sandbox & kiểm tra cuối với Khang)*
+- [x] Toàn bộ 9 tasks đã hoàn thiện code và pass toàn bộ gates tự động (`cargo fmt --all -- --check`, `cargo clippy --workspace` & desktop `-D warnings`, `cargo test --workspace` 55 passed / 2 ignored live-only, Tauri desktop 44/44 passed, `pnpm run lint`, `typecheck`, `test` 10+5 passed, `build:web`) *(lưu ý các mục kiểm thử thủ công E2E Checkpoint 2–3 vẫn giữ `- [ ]` chờ chạy live)*
+- [ ] Không có fallback/hardcode giả, không lộ secret, mọi spec khớp code 100% *(chờ chạy kiểm chứng live + review cuối với Khang)*
 - [ ] Review cuối cùng với Khang

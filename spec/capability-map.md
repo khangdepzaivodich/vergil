@@ -36,7 +36,7 @@ Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyế
 shared-contract
   ├── agent-harness ──→ scam-detectors ──→ feedback-intel   [Hoàn tất — Khang]
   ├── desktop-watcher                                       [Hoàn tất — Kỳ]
-  └── ui-web-demo                                           [Đang triển khai — Chương]
+  └── ui-web-demo                                           [Hoàn tất — Chương / Nhóm]
 ```
 
 ## Chỉ mục Module Specs
@@ -45,11 +45,12 @@ shared-contract
 - [SPEC-agent-harness.md](./SPEC-agent-harness.md) — Status: `implemented`
 - [SPEC-scam-detectors.md](./SPEC-scam-detectors.md) — Status: `implemented`
 - [SPEC-feedback-intel.md](./SPEC-feedback-intel.md) — Status: `implemented`
-- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `implemented` *(Active Browser UIA, System Tray, Overlay/Toast, File/PDF Guard, Clipboard + `Alt+Q` Snip + QR decode cục bộ, Local SQLite cache + sync đa trang + `get_monthly_stats`, Remote-Access Guard liên tục, autostart `--minimized`)*
-- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `in-progress` *(MonitorView, HistoryView + MonthlyStats, ProviderSettingsView, OverlayView, ToastView, SnipView xong; còn Web Demo manual scan sandbox & unit tests UI)*
+- [SPEC-desktop-watcher.md](./SPEC-desktop-watcher.md) — Status: `implemented` *(Active Browser UIA, System Tray, Overlay/Toast, File/PDF Guard không nghẽn luồng, hàng đợi cảnh báo `VecDeque`, chuyển tệp vào Thùng rác có xác nhận 2 bước, Clipboard + `Alt+Q` Snip + QR decode cục bộ, Local SQLite cache + sync đa trang + `get_monthly_stats`, Remote-Access Guard liên tục, autostart `--minimized`)*
+- [SPEC-ui-web-demo.md](./SPEC-ui-web-demo.md) — Status: `implemented` *(Web Demo quét thủ công URL/Chat/Ảnh, HistoryView lọc kênh/rủi ro + phân trang + `MonthlyStats`, OverlayView phản hồi đúng/nhầm + badge hàng đợi + xác nhận Thùng rác, ToastView lý do/câu hỏi kiểm chứng, ProviderSettingsView, SnipView, Vitest `AlertViews.test.tsx`)*
 
 ## Chỉ mục Delta Specs
 
 - [SPEC-laya-local-triage.md](./SPEC-laya-local-triage.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-scam-detectors.md`)*
 - [SPEC-active-browser-monitor.md](./SPEC-active-browser-monitor.md) — Status: `implemented` *(folded into `SPEC-scam-detectors.md`, `SPEC-feedback-intel.md`, `SPEC-desktop-watcher.md`)*
 - [SPEC-one-click-cli-connect.md](./SPEC-one-click-cli-connect.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-ui-web-demo.md`)*
+- [SPEC-safe-html-fetch.md](./SPEC-safe-html-fetch.md) — Status: `implemented` *(Safe Public HTML Fetcher for `ContentAgent` & `FormVisualAgent`)*

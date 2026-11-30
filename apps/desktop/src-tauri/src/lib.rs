@@ -11,10 +11,11 @@ pub mod window_manager;
 
 use browser_watcher::spawn_browser_watcher;
 use commands::{
-    dismiss_scan_error, get_active_browser, get_monthly_stats, get_pending_alert,
-    get_pending_scan_error, get_protection_status, get_recent_activity, list_local_history,
-    open_providers_window, resolve_alert, set_protection_enabled, set_protection_mode,
-    show_main_window, submit_feedback, trigger_manual_scan, DesktopRuntimeState,
+    dismiss_scan_error, get_active_browser, get_local_scan_image, get_monthly_stats,
+    get_pending_alert, get_pending_alert_queue_info, get_pending_scan_error, get_protection_status,
+    get_recent_activity, list_local_history, move_alert_file_to_trash, open_providers_window,
+    resolve_alert, set_protection_enabled, set_protection_mode, show_main_window, submit_feedback,
+    trigger_manual_scan, DesktopRuntimeState,
 };
 use snip_capture::{
     cancel_snip_capture, complete_snip_capture, get_snip_preview, get_snip_shortcut,
@@ -203,24 +204,14 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            match event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Close button: hide to tray instead of quitting, unless explicit exit or close_to_tray is disabled.
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
-                        && !is_quitting_window.load(std::sync::atomic::Ordering::Relaxed)
-                    {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
-                }
-                // Minimize button: hide to tray when close_to_tray is enabled.
-                tauri::WindowEvent::Resized(_)
-                    if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
-                        && window.is_minimized().unwrap_or(false) =>
+                if close_to_tray_window.load(std::sync::atomic::Ordering::Relaxed)
+                    && !is_quitting_window.load(std::sync::atomic::Ordering::Relaxed)
                 {
+                    api.prevent_close();
                     let _ = window.hide();
                 }
-                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -230,15 +221,18 @@ pub fn run() {
             get_active_browser,
             get_recent_activity,
             get_pending_alert,
+            get_pending_alert_queue_info,
             get_pending_scan_error,
             dismiss_scan_error,
             open_providers_window,
             trigger_manual_scan,
             resolve_alert,
+            move_alert_file_to_trash,
             show_main_window,
             list_local_history,
             submit_feedback,
             get_monthly_stats,
+            get_local_scan_image,
             start_manual_snip,
             get_snip_preview,
             get_snip_shortcut,

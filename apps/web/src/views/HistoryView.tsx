@@ -1,9 +1,21 @@
-import { AlertCircle, Clock, RefreshCw, ShieldCheck } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   VergilApiError,
   type DesktopControlClient,
   type MonthlyStats,
+  type PaginationMeta,
+  type RiskLevel,
+  type ScanChannel,
+  type ScanHistoryQuery,
   type ScanReport,
   type VergilClient,
 } from "@vergil/contracts";
@@ -15,12 +27,70 @@ interface Props {
   desktopClient: DesktopControlClient | null;
 }
 
+type ChannelFilter = "ALL" | ScanChannel;
+type RiskFilter = "ALL" | RiskLevel;
+
+const PAGE_SIZE = 15;
+
+const CHANNEL_FILTER_OPTIONS: ReadonlyArray<{ value: ChannelFilter; label: string }> = [
+  { value: "ALL", label: "Tất cả" },
+  { value: "WEB_URL", label: "Web" },
+  { value: "CHAT_TEXT", label: "Tin nhắn" },
+  { value: "CHAT_IMAGE", label: "Ảnh chat" },
+  { value: "FILE_DOWNLOAD", label: "Tệp tin" },
+  { value: "REMOTE_ACCESS", label: "Từ xa" },
+];
+
 export function HistoryView({ client, desktopClient }: Props) {
   const [items, setItems] = useState<ScanReport[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta | null>(null);
+  const [page, setPage] = useState<number>(1);
+  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("ALL");
+  const [riskFilter, setRiskFilter] = useState<RiskFilter>("ALL");
   const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [selected, setSelected] = useState<ScanReport | null>(null);
+  const [selectedImageSrc, setSelectedImageSrc] = useState<string | null>(null);
+  const [selectedImageLoading, setSelectedImageLoading] = useState(false);
+  const imageCacheRef = useRef<Map<string, string | null>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selected || selected.channel !== "CHAT_IMAGE" || !desktopClient) {
+      setSelectedImageSrc(null);
+      setSelectedImageLoading(false);
+      return;
+    }
+
+    const cached = imageCacheRef.current.get(selected.scanId);
+    if (cached !== undefined) {
+      setSelectedImageSrc(cached);
+      setSelectedImageLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSelectedImageSrc(null);
+    setSelectedImageLoading(true);
+    void desktopClient
+      .getLocalScanImage(selected.scanId)
+      .then((src) => {
+        if (cancelled) return;
+        imageCacheRef.current.set(selected.scanId, src);
+        setSelectedImageSrc(src);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSelectedImageSrc(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSelectedImageLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, desktopClient]);
 
   const loadHistory = useCallback(
     async (signal?: AbortSignal) => {
@@ -39,9 +109,21 @@ export function HistoryView({ client, desktopClient }: Props) {
         setMonthlyStats(null);
       }
 
+      const query: ScanHistoryQuery = {
+        page,
+        pageSize: PAGE_SIZE,
+      };
+      if (channelFilter !== "ALL") {
+        query.channel = channelFilter;
+      }
+      if (riskFilter !== "ALL") {
+        query.riskLevel = riskFilter;
+      }
+
       try {
-        const page = await client.listScans({ page: 1, pageSize: 25 }, signal);
-        setItems(page.data);
+        const res = await client.listScans(query, signal);
+        setItems(res.data);
+        setPagination(res.pagination);
       } catch (err: unknown) {
         if (signal?.aborted) return;
         if (err instanceof VergilApiError) {
@@ -53,7 +135,7 @@ export function HistoryView({ client, desktopClient }: Props) {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [client, desktopClient],
+    [client, desktopClient, page, channelFilter, riskFilter],
   );
 
   useEffect(() => {
@@ -61,6 +143,20 @@ export function HistoryView({ client, desktopClient }: Props) {
     void loadHistory(controller.signal);
     return () => controller.abort();
   }, [loadHistory]);
+
+  function handleChannelChange(next: ChannelFilter) {
+    setChannelFilter(next);
+    setPage(1);
+    setSelected(null);
+  }
+
+  function handleRiskChange(next: RiskFilter) {
+    setRiskFilter(next);
+    setPage(1);
+    setSelected(null);
+  }
+
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
 
   return (
     <div className="space-y-4">
@@ -108,15 +204,48 @@ export function HistoryView({ client, desktopClient }: Props) {
         </section>
       )}
 
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={() => void loadHistory()}
-          className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Tải lại</span>
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Lọc theo kênh">
+          {CHANNEL_FILTER_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => handleChannelChange(opt.value)}
+              aria-pressed={channelFilter === opt.value}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                channelFilter === opt.value
+                  ? "bg-zinc-900 text-white"
+                  : "border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Lọc theo mức độ rủi ro"
+            value={riskFilter}
+            onChange={(e) => handleRiskChange(e.target.value as RiskFilter)}
+            className="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+          >
+            <option value="ALL">Mọi mức độ</option>
+            <option value="CRITICAL">Nguy kịch</option>
+            <option value="HIGH">Cao</option>
+            <option value="MEDIUM">Trung bình</option>
+            <option value="LOW">Thấp</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => void loadHistory()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Tải lại</span>
+          </button>
+        </div>
       </div>
 
       {loading && (
@@ -147,57 +276,115 @@ export function HistoryView({ client, desktopClient }: Props) {
           className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 py-14 text-center"
         >
           <Clock className="h-6 w-6 text-zinc-400" aria-hidden="true" />
-          <p className="mt-2 text-xs font-medium text-zinc-600">Chưa có lịch sử</p>
+          <p className="mt-2 text-xs font-medium text-zinc-600">Chưa có lịch sử phù hợp</p>
         </div>
       )}
 
       {!loading && !error && items.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white">
-          <table className="w-full border-collapse text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
-                <th className="px-4 py-2.5">Mức độ</th>
-                <th className="px-4 py-2.5">Đối tượng</th>
-                <th className="px-4 py-2.5 text-right">Thời gian</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200">
-              {items.map((item) => {
-                const isSelected = selected?.scanId === item.scanId;
-                return (
-                  <tr
-                    key={item.scanId}
-                    tabIndex={0}
-                    aria-selected={isSelected}
-                    onClick={() => setSelected(isSelected ? null : item)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setSelected(isSelected ? null : item);
-                      }
-                    }}
-                    className={`cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-zinc-900 focus-visible:ring-inset focus-visible:outline-none ${
-                      isSelected ? "bg-zinc-100/80" : "hover:bg-zinc-50"
-                    }`}
-                  >
-                    <td className="px-4 py-2.5">
-                      <RiskBadge level={item.riskLevel} score={item.riskScore} />
-                    </td>
-                    <td className="max-w-sm truncate px-4 py-2.5 font-mono text-xs text-zinc-800">
-                      {item.targetPreview}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs text-zinc-500 tabular-nums">
-                      {new Date(item.createdAt).toLocaleString("vi-VN")}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="space-y-2.5">
+          <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
+            <table className="w-full table-fixed border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
+                  <th className="w-[205px] px-3 py-2.5 whitespace-nowrap">Mức độ</th>
+                  <th className="px-3 py-2.5">Đối tượng</th>
+                  <th className="w-[175px] px-3 py-2.5 text-right whitespace-nowrap">Thời gian</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200">
+                {items.map((item) => {
+                  const isSelected = selected?.scanId === item.scanId;
+                  return (
+                    <Fragment key={item.scanId}>
+                      <tr
+                        tabIndex={0}
+                        aria-selected={isSelected}
+                        aria-expanded={isSelected}
+                        onClick={() => setSelected(isSelected ? null : item)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelected(isSelected ? null : item);
+                          }
+                        }}
+                        className={`cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-zinc-900 focus-visible:ring-inset focus-visible:outline-none ${
+                          isSelected ? "bg-zinc-100/80" : "hover:bg-zinc-50"
+                        }`}
+                      >
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <RiskBadge level={item.riskLevel} score={item.riskScore} />
+                        </td>
+                        <td
+                          title={item.targetPreview}
+                          className="truncate px-3 py-2.5 font-mono text-xs text-zinc-800"
+                        >
+                          {item.targetPreview}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-xs whitespace-nowrap text-zinc-500 tabular-nums">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{new Date(item.createdAt).toLocaleString("vi-VN")}</span>
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 text-zinc-400 transition-transform duration-150 ${
+                                isSelected ? "rotate-180" : ""
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </td>
+                      </tr>
+                      {isSelected && (
+                        <tr className="bg-zinc-50/70">
+                          <td colSpan={3} className="p-3">
+                            <ScanResultCard
+                              report={item}
+                              client={client}
+                              previewImageSrc={selectedImageSrc}
+                              previewImageLoading={selectedImageLoading}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-zinc-600">
+            <span className="font-mono tabular-nums">
+              Trang {page} / {totalPages}
+              {pagination ? ` · Tổng ${pagination.totalItems}` : ""}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1));
+                  setSelected(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Trang trước</span>
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => {
+                  setPage((p) => Math.min(totalPages, p + 1));
+                  setSelected(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              >
+                <span>Trang sau</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
-
-      {selected && <ScanResultCard report={selected} client={client} />}
     </div>
   );
 }

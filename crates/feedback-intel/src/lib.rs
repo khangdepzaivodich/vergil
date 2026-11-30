@@ -9,5 +9,5 @@ pub mod store;
 pub mod threshold_tuner;
 
 pub use error::IntelError;
-pub use store::{IntelStore, SubmissionOutcome};
+pub use store::{evaluate_quorum_promotion, IntelStore, SubmissionOutcome};
 pub use threshold_tuner::{compute_adjusted_thresholds, AdaptiveThresholdProvider};

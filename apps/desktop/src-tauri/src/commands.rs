@@ -2,16 +2,18 @@ use crate::local_store::LocalStore;
 use shared_contract::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, FeedbackRequest,
     FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus, ScanChannel,
-    ScanHistoryQuery, ScanReport, ScanRequest,
+    ScanHistoryQuery, ScanInput, ScanReport, ScanRequest,
 };
 use std::collections::{HashMap, VecDeque};
 use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 const MAX_ACTIVITY_HISTORY: usize = 50;
+const MAX_PENDING_ALERTS: usize = 20;
 const CONTINUE_ANYWAY_TTL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone)]
@@ -19,6 +21,25 @@ pub struct PendingAlert {
     pub report: ScanReport,
     pub target_hwnd: Option<isize>,
     pub host: Option<String>,
+    pub file_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAlertQueueInfo {
+    pub report: ScanReport,
+    pub pending_count: usize,
+    pub can_trash_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashFileResult {
+    pub moved: bool,
+    pub file_name: String,
+    pub remaining_alerts: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -36,7 +57,7 @@ pub struct DesktopRuntimeState {
     recent_activity: Mutex<VecDeque<BrowserActivityEvent>>,
     temp_allowed_hosts: Mutex<HashMap<String, Instant>>,
     blocked_hosts: Mutex<HashMap<String, ScanReport>>,
-    pending_alert: Mutex<Option<PendingAlert>>,
+    pending_alerts: Mutex<VecDeque<PendingAlert>>,
     pending_scan_error: Mutex<Option<ScanErrorEvent>>,
     local_store: Option<Arc<LocalStore>>,
     backend_base_url: String,
@@ -87,7 +108,7 @@ impl DesktopRuntimeState {
             recent_activity: Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_HISTORY)),
             temp_allowed_hosts: Mutex::new(HashMap::new()),
             blocked_hosts: Mutex::new(saved_blocked),
-            pending_alert: Mutex::new(None),
+            pending_alerts: Mutex::new(VecDeque::new()),
             pending_scan_error: Mutex::new(None),
             local_store,
             backend_base_url,
@@ -109,6 +130,19 @@ impl DesktopRuntimeState {
         if let Some(store) = &self.local_store {
             let _ = store.save_scan_report(report);
         }
+    }
+
+    pub fn record_local_scan_image(&self, scan_id: Uuid, raw_base64: &str) {
+        if let Some(store) = &self.local_store {
+            let _ = store.save_scan_image(scan_id, raw_base64);
+        }
+    }
+
+    pub fn get_local_scan_image(&self, scan_id: Uuid) -> Result<Option<String>, String> {
+        let Some(store) = &self.local_store else {
+            return Ok(None);
+        };
+        store.get_scan_image(scan_id)
     }
 
     #[must_use]
@@ -170,21 +204,81 @@ impl DesktopRuntimeState {
         }
     }
 
-    pub fn set_pending_alert(&self, alert: Option<PendingAlert>) {
-        if alert.is_some() {
-            self.set_pending_scan_error(None);
+    fn build_queue_info(front: &PendingAlert, pending_count: usize) -> PendingAlertQueueInfo {
+        let can_trash_file = front.report.channel == ScanChannel::FileDownload
+            && front.file_path.as_ref().is_some_and(|p| p.is_file());
+        let file_name = front
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        PendingAlertQueueInfo {
+            report: front.report.clone(),
+            pending_count,
+            can_trash_file,
+            file_name,
         }
-        if let Ok(mut guard) = self.pending_alert.lock() {
-            *guard = alert;
+    }
+
+    pub fn enqueue_pending_alert(&self, alert: PendingAlert) -> (PendingAlertQueueInfo, bool) {
+        self.set_pending_scan_error(None);
+        let Ok(mut guard) = self.pending_alerts.lock() else {
+            return (Self::build_queue_info(&alert, 1), true);
+        };
+        let was_empty = guard.is_empty();
+        let duplicate = guard.iter().any(|existing| {
+            existing.report.scan_id == alert.report.scan_id
+                || (existing.report.channel == alert.report.channel
+                    && alert.file_path.is_some()
+                    && existing.file_path == alert.file_path)
+                || (existing.report.channel == alert.report.channel
+                    && alert.file_path.is_none()
+                    && alert.host.is_some()
+                    && existing.host == alert.host)
+        });
+        if !duplicate {
+            if guard.len() >= MAX_PENDING_ALERTS {
+                guard.pop_front();
+            }
+            guard.push_back(alert.clone());
+        }
+        let info = guard.front().map_or_else(
+            || Self::build_queue_info(&alert, 1),
+            |front| Self::build_queue_info(front, guard.len()),
+        );
+        (info, was_empty)
+    }
+
+    pub fn set_pending_alert(&self, alert: Option<PendingAlert>) {
+        match alert {
+            Some(item) => {
+                let _ = self.enqueue_pending_alert(item);
+            }
+            None => {
+                if let Ok(mut guard) = self.pending_alerts.lock() {
+                    guard.clear();
+                }
+            }
         }
     }
 
     #[must_use]
     pub fn pending_alert_report(&self) -> Option<ScanReport> {
-        let Ok(guard) = self.pending_alert.lock() else {
+        let Ok(guard) = self.pending_alerts.lock() else {
             return None;
         };
-        guard.as_ref().map(|a| a.report.clone())
+        guard.front().map(|a| a.report.clone())
+    }
+
+    #[must_use]
+    pub fn pending_alert_queue_info(&self) -> Option<PendingAlertQueueInfo> {
+        let Ok(guard) = self.pending_alerts.lock() else {
+            return None;
+        };
+        guard
+            .front()
+            .map(|front| Self::build_queue_info(front, guard.len()))
     }
 
     pub fn set_pending_scan_error(&self, err: Option<ScanErrorEvent>) {
@@ -255,14 +349,11 @@ impl DesktopRuntimeState {
     }
 
     pub fn allow_host_for_scan(&self, scan_id: &str) {
-        let host_from_pending = self.pending_alert.lock().ok().and_then(|opt| {
-            opt.as_ref().and_then(|a| {
-                if a.report.scan_id.to_string() == scan_id {
-                    a.host.clone()
-                } else {
-                    None
-                }
-            })
+        let host_from_pending = self.pending_alerts.lock().ok().and_then(|queue| {
+            queue
+                .iter()
+                .find(|a| a.report.scan_id.to_string() == scan_id)
+                .and_then(|a| a.host.clone())
         });
         let host = host_from_pending.or_else(|| {
             self.recent_activity.lock().ok().and_then(|list| {
@@ -280,16 +371,25 @@ impl DesktopRuntimeState {
         }
     }
 
-    pub fn resolve_alert_state(&self, scan_id: &str, action: AlertUserAction) -> Option<isize> {
-        let pending = self
-            .pending_alert
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+    fn take_pending_alert_by_scan_id(&self, scan_id: &str) -> Option<PendingAlert> {
+        let mut guard = self.pending_alerts.lock().ok()?;
+        if let Some(pos) = guard
+            .iter()
+            .position(|item| item.report.scan_id.to_string() == scan_id)
+        {
+            return guard.remove(pos);
+        }
+        None
+    }
 
-        let matching_pending = pending.filter(|p| p.report.scan_id.to_string() == scan_id);
+    pub fn resolve_alert_state(
+        &self,
+        scan_id: &str,
+        action: AlertUserAction,
+    ) -> (Option<isize>, Option<PendingAlertQueueInfo>) {
+        let matching_pending = self.take_pending_alert_by_scan_id(scan_id);
 
-        match action {
+        let target_hwnd = match action {
             AlertUserAction::CloseAndBlock => {
                 let target_hwnd = matching_pending.as_ref().and_then(|p| p.target_hwnd);
                 let host_and_report = matching_pending
@@ -321,7 +421,67 @@ impl DesktopRuntimeState {
                 None
             }
             AlertUserAction::Dismiss => None,
+        };
+
+        (target_hwnd, self.pending_alert_queue_info())
+    }
+
+    pub fn trash_pending_alert_file_with<F>(
+        &self,
+        scan_id: &str,
+        confirmed: bool,
+        trash_fn: F,
+    ) -> Result<(TrashFileResult, Option<PendingAlertQueueInfo>), String>
+    where
+        F: FnOnce(&Path) -> Result<(), String>,
+    {
+        if !confirmed {
+            return Err(
+                "Cần xác nhận của người dùng trước khi chuyển tệp vào Thùng rác.".to_owned(),
+            );
         }
+
+        let target_path = {
+            let guard = self
+                .pending_alerts
+                .lock()
+                .map_err(|_| "Desktop state lock poisoned".to_owned())?;
+            let pending = guard
+                .iter()
+                .find(|item| item.report.scan_id.to_string() == scan_id)
+                .ok_or_else(|| "Không tìm thấy cảnh báo tương ứng trong hàng đợi.".to_owned())?;
+            if pending.report.channel != ScanChannel::FileDownload {
+                return Err("Chỉ hỗ trợ chuyển vào Thùng rác cho cảnh báo tệp tải về.".to_owned());
+            }
+            pending
+                .file_path
+                .clone()
+                .ok_or_else(|| "Không có đường dẫn tệp hợp lệ cho cảnh báo này.".to_owned())?
+        };
+
+        if !target_path.is_file() {
+            let _ = self.take_pending_alert_by_scan_id(scan_id);
+            return Err("Tệp không còn tồn tại trên đĩa.".to_owned());
+        }
+
+        trash_fn(&target_path)?;
+        let _ = self.take_pending_alert_by_scan_id(scan_id);
+
+        let file_name = target_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_owned();
+        let next_alert = self.pending_alert_queue_info();
+        let remaining_alerts = next_alert.as_ref().map_or(0, |n| n.pending_count);
+        Ok((
+            TrashFileResult {
+                moved: true,
+                file_name,
+                remaining_alerts,
+            },
+            next_alert,
+        ))
     }
 }
 
@@ -434,6 +594,19 @@ pub async fn trigger_manual_scan(
         .await
         .map_err(|e| format!("Failed to decode ScanReport: {e}"))?;
     state.record_local_scan(&report);
+    match &request.input {
+        ScanInput::Chat {
+            image_base64: Some(b64),
+            ..
+        }
+        | ScanInput::Url {
+            screenshot_base64: Some(b64),
+            ..
+        } => {
+            state.record_local_scan_image(report.scan_id, b64);
+        }
+        _ => {}
+    }
     Ok(report)
 }
 
@@ -442,6 +615,13 @@ pub fn get_pending_alert(
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<Option<ScanReport>, String> {
     Ok(state.pending_alert_report())
+}
+
+#[tauri::command]
+pub fn get_pending_alert_queue_info(
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<Option<PendingAlertQueueInfo>, String> {
+    Ok(state.pending_alert_queue_info())
 }
 
 #[tauri::command]
@@ -480,14 +660,40 @@ pub fn resolve_alert(
     app: AppHandle,
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<(), String> {
-    let target_hwnd = state.resolve_alert_state(&scan_id, action);
-    crate::window_manager::close_alert_windows(&app);
+    let (target_hwnd, next_alert) = state.resolve_alert_state(&scan_id, action);
+    if let Some(next) = next_alert {
+        let _ = app.emit("vergil://alert-queue-updated", &next);
+        let _ = app.emit("vergil://alert-updated", &next.report);
+    } else {
+        crate::window_manager::close_alert_windows(&app);
+    }
     if action == AlertUserAction::CloseAndBlock {
         std::thread::spawn(move || {
             let _ = crate::window_manager::close_browser_tab_safely(target_hwnd);
         });
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn move_alert_file_to_trash(
+    scan_id: String,
+    confirmed: bool,
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<TrashFileResult, String> {
+    let (result, next_alert) =
+        state.trash_pending_alert_file_with(&scan_id, confirmed, |target_path| {
+            trash::delete(target_path)
+                .map_err(|e| format!("Không thể chuyển tệp vào Thùng rác: {e}"))
+        })?;
+    if let Some(next) = next_alert {
+        let _ = app.emit("vergil://alert-queue-updated", &next);
+        let _ = app.emit("vergil://alert-updated", &next.report);
+    } else {
+        crate::window_manager::close_alert_windows(&app);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -607,6 +813,16 @@ pub fn get_monthly_stats(
     store.get_monthly_stats(&month)
 }
 
+#[tauri::command]
+pub fn get_local_scan_image(
+    scan_id: String,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<Option<String>, String> {
+    let parsed =
+        Uuid::parse_str(scan_id.trim()).map_err(|e| format!("Invalid scanId '{scan_id}': {e}"))?;
+    state.get_local_scan_image(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DesktopRuntimeState, PendingAlert};
@@ -700,10 +916,13 @@ mod tests {
             report: report.clone(),
             target_hwnd: Some(4242),
             host: Some("MoMo-VN.com".to_owned()),
+            file_path: None,
         }));
 
-        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
+        let (hwnd, next) =
+            state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
         assert_eq!(hwnd, Some(4242));
+        assert!(next.is_none());
         assert!(state.pending_alert_report().is_none());
 
         let blocked = state.blocked_report_for_host("momo-vn.com");
@@ -723,10 +942,13 @@ mod tests {
             report,
             target_hwnd: Some(4242),
             host: Some("momo-vn.com".to_owned()),
+            file_path: None,
         }));
 
-        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::ContinueAnyway);
+        let (hwnd, next) =
+            state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::ContinueAnyway);
         assert_eq!(hwnd, None);
+        assert!(next.is_none());
         assert!(state.pending_alert_report().is_none());
         assert!(state.is_host_temporarily_allowed("momo-vn.com"));
         assert!(state.blocked_report_for_host("momo-vn.com").is_none());
@@ -742,10 +964,13 @@ mod tests {
             report,
             target_hwnd: Some(777),
             host: Some("example.org".to_owned()),
+            file_path: None,
         }));
 
-        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::Dismiss);
+        let (hwnd, next) =
+            state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::Dismiss);
         assert_eq!(hwnd, None);
+        assert!(next.is_none());
         assert!(state.pending_alert_report().is_none());
         assert!(state.blocked_report_for_host("example.org").is_none());
         assert!(!state.is_host_temporarily_allowed("example.org"));
@@ -768,6 +993,7 @@ mod tests {
             report: sample_report(scan_id),
             target_hwnd: None,
             host: None,
+            file_path: None,
         }));
         assert!(state.pending_scan_error().is_none());
         assert!(state.pending_alert_report().is_some());
@@ -786,11 +1012,104 @@ mod tests {
             report,
             target_hwnd: Some(9001),
             host: Some("www.momo.vn".to_owned()),
+            file_path: None,
         }));
 
-        let hwnd = state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
+        let (hwnd, _) =
+            state.resolve_alert_state(&scan_id.to_string(), AlertUserAction::CloseAndBlock);
         assert_eq!(hwnd, Some(9001));
         assert!(state.blocked_report_for_host("www.momo.vn").is_none());
         assert!(store.load_blocked_hosts().is_empty());
+    }
+
+    #[test]
+    fn pending_alerts_queue_preserves_order_and_advances_on_resolve() {
+        let state = test_state();
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+
+        let (info1, was_empty1) = state.enqueue_pending_alert(PendingAlert {
+            report: sample_report(id1),
+            target_hwnd: None,
+            host: Some("first.xyz".to_owned()),
+            file_path: None,
+        });
+        assert!(was_empty1);
+        assert_eq!(info1.pending_count, 1);
+        assert_eq!(info1.report.scan_id, id1);
+
+        let (info2, was_empty2) = state.enqueue_pending_alert(PendingAlert {
+            report: sample_report(id2),
+            target_hwnd: None,
+            host: Some("second.xyz".to_owned()),
+            file_path: None,
+        });
+        assert!(!was_empty2);
+        assert_eq!(info2.pending_count, 2);
+        assert_eq!(info2.report.scan_id, id1);
+
+        let (_, next) = state.resolve_alert_state(&id1.to_string(), AlertUserAction::Dismiss);
+        let next = next.expect("second alert should now be front");
+        assert_eq!(next.pending_count, 1);
+        assert_eq!(next.report.scan_id, id2);
+
+        let (_, empty) = state.resolve_alert_state(&id2.to_string(), AlertUserAction::Dismiss);
+        assert!(empty.is_none());
+        assert!(state.pending_alert_report().is_none());
+    }
+
+    #[test]
+    fn trash_pending_alert_file_requires_confirmation_and_moves_only_flagged_file() {
+        let state = test_state();
+        let temp_dir = std::env::temp_dir().join(format!("vergil_trash_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).expect("temp dir should exist");
+        let file_path = temp_dir.join("HoaDon.pdf.exe");
+        std::fs::write(&file_path, b"MZ-test").expect("temp file should be written");
+
+        let file_scan_id = Uuid::new_v4();
+        let mut file_report = sample_report(file_scan_id);
+        file_report.channel = ScanChannel::FileDownload;
+        file_report.target_preview = "HoaDon.pdf.exe".to_owned();
+
+        let (info, _) = state.enqueue_pending_alert(PendingAlert {
+            report: file_report,
+            target_hwnd: None,
+            host: None,
+            file_path: Some(file_path.clone()),
+        });
+        assert!(info.can_trash_file);
+        assert_eq!(info.file_name.as_deref(), Some("HoaDon.pdf.exe"));
+
+        assert!(state
+            .trash_pending_alert_file_with(&file_scan_id.to_string(), false, |_| Ok(()))
+            .is_err());
+
+        let non_file_id = Uuid::new_v4();
+        state.enqueue_pending_alert(PendingAlert {
+            report: sample_report(non_file_id),
+            target_hwnd: None,
+            host: Some("scam.xyz".to_owned()),
+            file_path: None,
+        });
+        assert!(state
+            .trash_pending_alert_file_with(&non_file_id.to_string(), true, |_| Ok(()))
+            .is_err());
+
+        let mut trashed = None;
+        let (res, next) = state
+            .trash_pending_alert_file_with(&file_scan_id.to_string(), true, |p| {
+                trashed = Some(p.to_path_buf());
+                std::fs::remove_file(p).map_err(|e| e.to_string())
+            })
+            .expect("confirmed move should succeed");
+
+        assert!(res.moved);
+        assert_eq!(res.file_name, "HoaDon.pdf.exe");
+        assert_eq!(res.remaining_alerts, 1);
+        assert_eq!(trashed.as_deref(), Some(file_path.as_path()));
+        assert!(!file_path.exists());
+        assert_eq!(next.map(|n| n.report.scan_id), Some(non_file_id));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

@@ -507,6 +507,7 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
     tauri::async_runtime::spawn(async move {
         let _keep_watcher_alive = watcher;
         let mut recent_files: HashMap<PathBuf, (u64, Option<SystemTime>, Instant)> = HashMap::new();
+        let scan_semaphore = Arc::new(tokio::sync::Semaphore::new(4));
 
         while let Some(path) = rx.recv().await {
             if !state.is_protection_enabled() {
@@ -559,7 +560,14 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 let report = build_instant_file_threat_report(&file_name, &threats, latency_ms);
                 state.record_local_scan(&report);
                 let _ = app.emit("vergil://scan-completed", &report);
-                crate::window_manager::present_scan_alert(&app, &state, &report, None, None);
+                crate::window_manager::present_scan_alert_with_file(
+                    &app,
+                    &state,
+                    &report,
+                    None,
+                    None,
+                    Some(path.clone()),
+                );
 
                 let hash_path = path.clone();
                 let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&hash_path))
@@ -579,7 +587,14 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                     client_latency_ms: Some(latency_ms),
                 };
                 if req.validate().is_ok() {
-                    let _ = post_file_scan(&state, &req).await;
+                    let state_bg = Arc::clone(&state);
+                    let sem_bg = Arc::clone(&scan_semaphore);
+                    tauri::async_runtime::spawn(async move {
+                        let Ok(_permit) = sem_bg.acquire_owned().await else {
+                            return;
+                        };
+                        let _ = post_file_scan(&state_bg, &req).await;
+                    });
                 }
                 continue;
             }
@@ -636,8 +651,13 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                             };
                             state.record_local_scan(&report);
                             let _ = app.emit("vergil://scan-completed", &report);
-                            crate::window_manager::present_scan_alert(
-                                &app, &state, &report, None, None,
+                            crate::window_manager::present_scan_alert_with_file(
+                                &app,
+                                &state,
+                                &report,
+                                None,
+                                None,
+                                Some(path.clone()),
                             );
                             continue;
                         }
@@ -684,11 +704,27 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             };
             let _ = app.emit("vergil://scan-started", &started_evt);
 
-            if let Ok(report) = post_file_scan(&state, &scan_req).await {
-                state.record_local_scan(&report);
-                let _ = app.emit("vergil://scan-completed", &report);
-                crate::window_manager::present_scan_alert(&app, &state, &report, None, None);
-            }
+            let app_bg = app.clone();
+            let state_bg = Arc::clone(&state);
+            let sem_bg = Arc::clone(&scan_semaphore);
+            let file_path_bg = path.clone();
+            tauri::async_runtime::spawn(async move {
+                let Ok(_permit) = sem_bg.acquire_owned().await else {
+                    return;
+                };
+                if let Ok(report) = post_file_scan(&state_bg, &scan_req).await {
+                    state_bg.record_local_scan(&report);
+                    let _ = app_bg.emit("vergil://scan-completed", &report);
+                    crate::window_manager::present_scan_alert_with_file(
+                        &app_bg,
+                        &state_bg,
+                        &report,
+                        None,
+                        None,
+                        Some(file_path_bg),
+                    );
+                }
+            });
         }
     });
 }

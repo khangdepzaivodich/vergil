@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use scam_detectors::cloaking::compare_client_and_server_text;
 use scam_detectors::{
     build_orchestrator, build_orchestrator_with_threats, detect_lookalike, is_official_domain,
-    DetectorConfig, TriageEngine,
+    parse_bool_env, DetectorConfig, TriageEngine,
 };
 use serde_json::json;
 use shared_contract::{
@@ -52,6 +52,7 @@ fn build_with_base_url(
         DetectorConfig {
             network_enrichment: false,
             cloaking_enabled: false,
+            html_fetch_enabled: false,
         },
     ))
 }
@@ -459,4 +460,19 @@ async fn remote_access_tools_only_escalate_on_financial_or_phishing_pages() -> T
         RecommendedAction::OverlayBlock
     );
     Ok(())
+}
+
+#[test]
+fn parse_bool_env_defaults_to_true_for_network_and_cloaking_flags() {
+    assert!(parse_bool_env(None, true));
+    assert!(!parse_bool_env(None, false));
+    assert!(parse_bool_env(Some("true"), false));
+    assert!(parse_bool_env(Some("1"), false));
+    assert!(!parse_bool_env(Some("false"), true));
+    assert!(!parse_bool_env(Some("0"), true));
+
+    let default_cfg = DetectorConfig::default();
+    assert!(!default_cfg.network_enrichment);
+    assert!(!default_cfg.cloaking_enabled);
+    assert!(!default_cfg.html_fetch_enabled);
 }
