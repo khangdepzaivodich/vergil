@@ -363,6 +363,40 @@ export const ScanStartedEventSchema = z.object({
 });
 export type ScanStartedEvent = z.infer<typeof ScanStartedEventSchema>;
 
+export const AgentRunStatusSchema = z.enum(["OK", "FAILED", "TIMED_OUT", "SKIPPED"]);
+export type AgentRunStatus = z.infer<typeof AgentRunStatusSchema>;
+
+/** One NDJSON line of `POST /api/v1/scans/stream`; mirrors Rust `ScanProgressEvent`. */
+export const ScanProgressEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("STARTED"),
+    channel: ScanChannelSchema,
+    targetPreview: z.string(),
+  }),
+  z.object({ type: z.literal("AGENT_STARTED"), agent: AgentKindSchema }),
+  z.object({
+    type: z.literal("AGENT_FINISHED"),
+    agent: AgentKindSchema,
+    status: AgentRunStatusSchema,
+    score: z.number().int().min(0).max(100),
+    confidence: z.number().min(0).max(1),
+    latencyMs: z.number().int().nonnegative(),
+    summaryVi: z.string(),
+  }),
+  z.object({
+    type: z.literal("FUSED"),
+    riskScore: z.number().int().min(0).max(100),
+    riskLevel: RiskLevelSchema,
+  }),
+  z.object({ type: z.literal("COMPLETED"), report: ScanReportSchema }),
+  z.object({
+    type: z.literal("FAILED"),
+    code: ApiErrorCodeSchema,
+    message: z.string(),
+  }),
+]);
+export type ScanProgressEvent = z.infer<typeof ScanProgressEventSchema>;
+
 export const ProviderKindSchema = z.enum([
   "OPENAI_COMPATIBLE",
   "CLI_CLAUDE",
@@ -549,6 +583,13 @@ export const TriageRequestSchema = z.object({
   pageExcerpt: z.string().max(2000).optional(),
 });
 export type TriageRequest = z.infer<typeof TriageRequestSchema>;
+
+/** `POST /api/v1/triage/chat`; mirrors Rust `ChatTriageRequest`. */
+export const ChatTriageRequestSchema = z.object({
+  text: z.string().trim().min(1).max(2000),
+  sourceApp: z.string().max(128).optional(),
+});
+export type ChatTriageRequest = z.infer<typeof ChatTriageRequestSchema>;
 
 export const TriageResponseSchema = z.object({
   shouldScan: z.boolean(),

@@ -30,6 +30,12 @@ impl AppError {
         }
     }
 
+    /// Machine-readable code and user-facing message, for reporting this error inside a stream.
+    #[must_use]
+    pub fn code_and_message(&self) -> (ApiErrorCode, String) {
+        (self.body.error.code, self.body.error.message.clone())
+    }
+
     #[must_use]
     pub fn validation(request_id: Uuid, details: Vec<FieldViolation>) -> Self {
         Self {

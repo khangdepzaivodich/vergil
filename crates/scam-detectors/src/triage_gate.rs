@@ -1,9 +1,9 @@
 use crate::brands_vn::is_official_domain;
 use crate::lookalike::detect_lookalike;
-use agent_harness::{HarnessError, LayaTriageInput, ProviderManager, ThreatLookup};
+use agent_harness::{HarnessError, LayaSubject, LayaTriageInput, ProviderManager, ThreatLookup};
 use shared_contract::{
-    validate_public_http_url, ThreatListKind, TriageDecision, TriageRequest, TriageResponse,
-    TriageSource,
+    validate_public_http_url, ChatTriageRequest, ThreatListKind, TriageDecision, TriageRequest,
+    TriageResponse, TriageSource,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -183,6 +183,7 @@ impl TriageEngine {
             let verdict = self
                 .providers
                 .evaluate_laya(&LayaTriageInput {
+                    subject: LayaSubject::WebPage,
                     url: raw_url,
                     host: &host,
                     window_title: req.window_title.as_deref(),
@@ -227,6 +228,62 @@ impl TriageEngine {
             confidence: 0.65,
             reason_vi: format!("Tên miền mới/chưa xác thực ({host}), chuyển sang phân tích."),
             latency_ms: elapsed_ms(started),
+        })
+    }
+}
+
+impl TriageEngine {
+    /// Decides whether a copied chat message (no link) needs a full scan, using Laya only.
+    /// There is no keyword rule behind it: if Laya is disabled or fails, this returns the error
+    /// so the caller can tell the user the message was not checked.
+    pub async fn evaluate_chat(
+        &self,
+        req: &ChatTriageRequest,
+    ) -> Result<TriageResponse, HarnessError> {
+        let started = Instant::now();
+        if !self.providers.laya_config().enabled {
+            return Err(HarnessError::Config(
+                "Laya triage is disabled; chat messages cannot be triaged".to_owned(),
+            ));
+        }
+        let verdict = self
+            .providers
+            .evaluate_laya(&LayaTriageInput {
+                subject: LayaSubject::ChatMessage,
+                url: "",
+                host: "",
+                window_title: None,
+                browser_name: req.source_app.as_deref(),
+                page_excerpt: Some(req.text.as_str()),
+            })
+            .await?;
+
+        Ok(if verdict.should_scan {
+            TriageResponse {
+                should_scan: true,
+                decision: TriageDecision::ScanLayaSuspicious,
+                source: TriageSource::LayaSystemOne,
+                confidence: verdict.confidence,
+                reason_vi: format!(
+                    "Laya đánh giá tin nhắn cần phân tích sâu (nhóm: {}, xác suất: {:.0}%).",
+                    verdict.site_category,
+                    verdict.scan_probability * 100.0
+                ),
+                latency_ms: elapsed_ms(started),
+            }
+        } else {
+            TriageResponse {
+                should_scan: false,
+                decision: TriageDecision::SkipLayaBenign,
+                source: TriageSource::LayaSystemOne,
+                confidence: verdict.confidence,
+                reason_vi: format!(
+                    "Laya xác định tin nhắn thông thường ({}, {:.0}%), bỏ qua.",
+                    verdict.site_category,
+                    (1.0 - verdict.scan_probability) * 100.0
+                ),
+                latency_ms: elapsed_ms(started),
+            }
         })
     }
 }

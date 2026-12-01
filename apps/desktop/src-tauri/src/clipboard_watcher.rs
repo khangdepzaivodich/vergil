@@ -3,8 +3,9 @@ use crate::file_guard::truncate_utf8_bytes;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use shared_contract::{
-    build_safe_preview, validate_http_url, ScanChannel, ScanInput, ScanReport, ScanRequest,
-    ScanStartedEvent, MAX_EXTRACTED_URLS, MAX_TEXT_LEN,
+    build_safe_preview, redact_sensitive_text, validate_http_url, ChatTriageRequest, ScanChannel,
+    ScanInput, ScanReport, ScanRequest, ScanStartedEvent, TriageResponse, MAX_CHAT_TRIAGE_TEXT_LEN,
+    MAX_EXTRACTED_URLS, MAX_TEXT_LEN,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -17,32 +18,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(700);
 const RESCAN_TTL: Duration = Duration::from_secs(120);
 const MIN_CLIPBOARD_CHARS: usize = 6;
 const MAX_CLIPBOARD_CHARS: usize = 8_000;
-
-const CHAT_SCAM_SIGNALS: &[&str] = &[
-    "otp",
-    "mã xác thực",
-    "mã xác nhận",
-    "mã bảo mật",
-    "chuyển khoản",
-    "số tài khoản",
-    "stk",
-    "tài khoản bị khóa",
-    "công an",
-    "vneid",
-    "dịch vụ công",
-    "cục thuế",
-    "hoàn thuế",
-    ".apk",
-    "anydesk",
-    "ultraviewer",
-    "teamviewer",
-    "nhận thưởng",
-    "trúng thưởng",
-    "xác minh danh tính",
-    "link nhận quà",
-    "cvv",
-    "mật khẩu ngân hàng",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardCandidate {
@@ -109,12 +84,6 @@ pub fn current_foreground_chat_app() -> Option<String> {
 }
 
 #[must_use]
-pub fn has_scam_chat_signal(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    CHAT_SCAM_SIGNALS.iter().any(|cue| lower.contains(cue))
-}
-
-#[must_use]
 pub fn evaluate_clipboard_text(raw: &str, source_app: Option<&str>) -> Option<ClipboardCandidate> {
     let trimmed = raw.trim();
     let char_count = trimmed.chars().count();
@@ -141,9 +110,9 @@ pub fn evaluate_clipboard_text(raw: &str, source_app: Option<&str>) -> Option<Cl
         }
     }
 
-    let should_trigger =
-        !extracted_urls.is_empty() || (source_app.is_some() && has_scam_chat_signal(trimmed));
-    if !should_trigger {
+    // A link is always scanned. Text without a link is only considered when copied from a chat
+    // app, and then Laya (not a keyword list) decides whether it needs a full scan.
+    if extracted_urls.is_empty() && source_app.is_none() {
         return None;
     }
 
@@ -258,6 +227,14 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
             }
             recent_hashes.insert(job_hash, now);
 
+            if let ClipboardJob::Text { candidate, .. } = &job {
+                if candidate.extracted_urls.is_empty()
+                    && !laya_says_scan(&app, &state, candidate).await
+                {
+                    continue;
+                }
+            }
+
             let scan_req = match job {
                 ClipboardJob::Text { candidate, .. } => ScanRequest {
                     client_id: Some(state.client_id()),
@@ -331,7 +308,7 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
             };
             let _ = app.emit("vergil://scan-started", &started_evt);
 
-            if let Ok(report) = post_chat_scan(&state, &scan_req).await {
+            if let Ok(report) = post_chat_scan(&app, &state, &scan_req).await {
                 state.record_local_scan(&report);
                 if let ScanInput::Chat {
                     image_base64: Some(ref b64),
@@ -347,35 +324,78 @@ pub fn spawn_clipboard_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) 
     });
 }
 
-async fn post_chat_scan(
+/// Asks Laya (`POST /api/v1/triage/chat`) whether a link-free chat message needs a full scan.
+/// If Laya cannot answer, the user is told the message was not checked. No keyword rule is
+/// used in its place.
+async fn laya_says_scan(
+    app: &AppHandle,
     state: &DesktopRuntimeState,
-    req: &ScanRequest,
-) -> Result<ScanReport, String> {
-    let url = format!("{}/api/v1/scans", state.backend_base_url());
+    candidate: &ClipboardCandidate,
+) -> bool {
+    let preview = redact_sensitive_text(&truncate_chars(&candidate.text, 120));
+    match call_chat_triage(state, candidate).await {
+        Ok(decision) => decision.should_scan,
+        Err(message) => {
+            crate::scan_client::report_failure(
+                app,
+                ScanChannel::ChatText,
+                preview,
+                format!("Không kiểm tra được tin nhắn vì Laya không phản hồi: {message}"),
+            );
+            false
+        }
+    }
+}
+
+async fn call_chat_triage(
+    state: &DesktopRuntimeState,
+    candidate: &ClipboardCandidate,
+) -> Result<TriageResponse, String> {
+    let req = ChatTriageRequest {
+        text: truncate_chars(&candidate.text, MAX_CHAT_TRIAGE_TEXT_LEN),
+        source_app: candidate.source_app.clone(),
+    };
+    let url = format!("{}/api/v1/triage/chat", state.backend_base_url());
     let resp = state
         .http()
         .post(&url)
+        .timeout(Duration::from_secs(15))
         .header("X-Entry-Point", "DESKTOP_APP")
         .header("X-Request-Id", Uuid::new_v4().to_string())
-        .json(req)
+        .json(&req)
         .send()
         .await
         .map_err(|e| {
             state.set_backend_connected(false);
-            format!("Clipboard scan request failed: {e}")
+            format!("không kết nối được máy chủ ({e})")
         })?;
-
+    state.set_backend_connected(true);
     if !resp.status().is_success() {
-        state.set_backend_connected(false);
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("Clipboard scan HTTP {status}: {detail}"));
+        let message = serde_json::from_str::<serde_json::Value>(&detail)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(message);
     }
-
-    state.set_backend_connected(true);
-    resp.json::<ScanReport>()
+    resp.json::<TriageResponse>()
         .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))
+        .map_err(|e| format!("phản hồi không hợp lệ ({e})"))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.trim().chars().take(max_chars).collect()
+}
+
+async fn post_chat_scan(
+    app: &AppHandle,
+    state: &DesktopRuntimeState,
+    req: &ScanRequest,
+) -> Result<ScanReport, String> {
+    crate::scan_client::scan_with_progress(app, state, req, Duration::from_secs(60))
+        .await
+        .map_err(|e| format!("Clipboard {e}"))
 }
 
 #[cfg(test)]
@@ -411,37 +431,39 @@ mod tests {
     }
 
     #[test]
-    fn ignores_ordinary_work_text_and_triggers_on_urls_or_chat_scam_signals() {
-        // Ordinary text anywhere or even inside Zalo must NOT trigger
+    fn clipboard_filter_uses_no_keyword_rules() {
+        // Outside a chat app, text without a link is never picked up.
         assert!(evaluate_clipboard_text("Chiều nay họp lúc 14h nhé", None).is_none());
-        assert!(
-            evaluate_clipboard_text("Mai gửi báo cáo tiến độ tuần cho nhóm", Some("Zalo PC"))
-                .is_none()
-        );
-        // Short text rejected
+        // Too short is ignored.
         assert!(evaluate_clipboard_text("hello", Some("Zalo PC")).is_none());
 
-        // URL copied anywhere triggers extraction
+        // Any chat-app text becomes a candidate for Laya, scam-sounding or not: there is no
+        // keyword list deciding here. Unaccented text no longer slips through.
+        for text in [
+            "Mai gửi báo cáo tiến độ tuần cho nhóm",
+            "chuyen khoan gap cho em truoc 12h nhe anh",
+            "YÊU CẦU ĐỌC MÃ XÁC THỰC OTP VÀ CHUYỂN KHOẢN NGAY",
+        ] {
+            let c = evaluate_clipboard_text(text, Some("Zalo PC"))
+                .unwrap_or_else(|| panic!("chat text should go to Laya: {text}"));
+            assert!(c.extracted_urls.is_empty());
+            assert_eq!(c.source_app.as_deref(), Some("Zalo PC"));
+        }
+
+        // A link is extracted and scanned directly, from any app.
         let with_url = evaluate_clipboard_text(
             "Anh bam vao day nhan qua https://momo-vn.com/qua?ref=zalo, nhanh len",
-            Some("Zalo PC"),
+            None,
         )
         .expect("URL in clipboard should trigger candidate");
         assert_eq!(
             with_url.extracted_urls,
             vec!["https://momo-vn.com/qua?ref=zalo".to_owned()]
         );
-        assert_eq!(with_url.source_app.as_deref(), Some("Zalo PC"));
+    }
 
-        // Vietnamese uppercase scam message inside Zalo without URL triggers
-        let chat_scam = evaluate_clipboard_text(
-            "YÊU CẦU ĐỌC MÃ XÁC THỰC OTP VÀ CHUYỂN KHOẢN NGAY",
-            Some("Zalo PC"),
-        )
-        .expect("Vietnamese scam signal in chat should trigger");
-        assert!(chat_scam.extracted_urls.is_empty());
-
-        // Same text outside chat app (without URL) does not trigger noisy background scans
-        assert!(evaluate_clipboard_text("Tài liệu hướng dẫn quy trình OTP nội bộ", None).is_none());
+    #[test]
+    fn truncate_chars_respects_multibyte_characters() {
+        assert_eq!(super::truncate_chars("  Chuyển khoản  ", 6), "Chuyển");
     }
 }

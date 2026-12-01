@@ -593,7 +593,12 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                         let Ok(_permit) = sem_bg.acquire_owned().await else {
                             return;
                         };
-                        let _ = post_file_scan(&state_bg, &req).await;
+                        let _ = crate::scan_client::scan_without_progress(
+                            &state_bg,
+                            &req,
+                            Duration::from_secs(60),
+                        )
+                        .await;
                     });
                 }
                 continue;
@@ -712,7 +717,7 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 let Ok(_permit) = sem_bg.acquire_owned().await else {
                     return;
                 };
-                if let Ok(report) = post_file_scan(&state_bg, &scan_req).await {
+                if let Ok(report) = post_file_scan(&app_bg, &state_bg, &scan_req).await {
                     state_bg.record_local_scan(&report);
                     let _ = app_bg.emit("vergil://scan-completed", &report);
                     crate::window_manager::present_scan_alert_with_file(
@@ -730,34 +735,13 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
 }
 
 async fn post_file_scan(
+    app: &AppHandle,
     state: &DesktopRuntimeState,
     req: &ScanRequest,
 ) -> Result<ScanReport, String> {
-    let url = format!("{}/api/v1/scans", state.backend_base_url());
-    let resp = state
-        .http()
-        .post(&url)
-        .header("X-Entry-Point", "DESKTOP_APP")
-        .header("X-Request-Id", Uuid::new_v4().to_string())
-        .json(req)
-        .send()
+    crate::scan_client::scan_with_progress(app, state, req, Duration::from_secs(60))
         .await
-        .map_err(|e| {
-            state.set_backend_connected(false);
-            format!("File scan request failed: {e}")
-        })?;
-
-    if !resp.status().is_success() {
-        state.set_backend_connected(false);
-        let status = resp.status().as_u16();
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("File scan HTTP {status}: {detail}"));
-    }
-
-    state.set_backend_connected(true);
-    resp.json::<ScanReport>()
-        .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))
+        .map_err(|e| format!("File {e}"))
 }
 
 #[cfg(test)]

@@ -4,25 +4,28 @@ use crate::middleware::{
     RequestContext, HEADER_API_KEY, HEADER_ENTRY_POINT, HEADER_REQUEST_ID,
 };
 use crate::state::AppState;
-use agent_harness::HarnessError;
+use agent_harness::{HarnessError, ProgressSink};
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
-use axum::http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
+use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use feedback_intel::IntelError;
 use serde::Deserialize;
 use shared_contract::{
-    ApiErrorCode, CliLoginRequest, CliLoginResponse, ConnectCliProviderRequest,
+    ApiErrorCode, ChatTriageRequest, CliLoginRequest, CliLoginResponse, ConnectCliProviderRequest,
     ConnectCliProviderResponse, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation,
     HealthResponse, LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
-    ScanHistoryQuery, ScanReport, ScanRequest, TestLayaResponse, TestProviderRequest,
-    TestProviderResponse, ThreatEntry, ThreatSyncQuery, TriageRequest, TriageResponse,
-    UpdateProviderSettingsRequest, SCHEMA_VERSION,
+    ScanHistoryQuery, ScanProgressEvent, ScanReport, ScanRequest, TestLayaResponse,
+    TestProviderRequest, TestProviderResponse, ThreatEntry, ThreatSyncQuery, TriageRequest,
+    TriageResponse, UpdateProviderSettingsRequest, SCHEMA_VERSION,
 };
 use std::time::Duration;
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use tokio_stream::StreamExt;
 use tower_http::cors::CorsLayer;
 use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
@@ -41,8 +44,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/health", get(health_summary))
         .route("/metrics", get(prometheus_metrics))
         .route("/api/v1/scans", post(create_scan).get(list_scans))
+        .route("/api/v1/scans/stream", post(create_scan_stream))
         .route("/api/v1/scans/{id}", get(get_scan))
         .route("/api/v1/triage", post(triage_url))
+        .route("/api/v1/triage/chat", post(triage_chat))
         .route("/api/v1/triage/test", post(test_laya_connection))
         .route("/api/v1/feedback", post(submit_feedback))
         .route("/api/v1/threats", get(list_threats))
@@ -158,20 +163,78 @@ async fn create_scan(
         .validate()
         .map_err(|details| AppError::validation(ctx.request_id, details))?;
 
+    analyze_and_store(&state, &payload, ctx.request_id, None)
+        .await
+        .map(Json)
+}
+
+/// Runs the pipeline and persists the report. Shared by the plain and streaming scan routes so
+/// both behave identically.
+async fn analyze_and_store(
+    state: &AppState,
+    payload: &ScanRequest,
+    request_id: Uuid,
+    progress: Option<ProgressSink>,
+) -> Result<ScanReport, AppError> {
     let report = state
         .orchestrator
-        .analyze(&payload)
+        .analyze_with_progress(payload, progress)
         .await
-        .map_err(|err| map_harness_error(err, ctx.request_id))?;
+        .map_err(|err| map_harness_error(err, request_id))?;
 
     if state.db_pool.is_some() {
         state
             .intel_store
             .save_scan(&report, payload.client_id)
             .await
-            .map_err(|err| map_intel_error(err, ctx.request_id))?;
+            .map_err(|err| map_intel_error(err, request_id))?;
     }
-    Ok(Json(report))
+    Ok(report)
+}
+
+/// `POST /api/v1/scans/stream`: same input and result as `POST /api/v1/scans`, but returns
+/// newline-delimited JSON `ScanProgressEvent`s so clients can show live progress. The last line
+/// is always `COMPLETED` (with the report) or `FAILED`.
+async fn create_scan_stream(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<ScanRequest>,
+) -> Result<Response, AppError> {
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ScanProgressEvent>();
+    let request_id = ctx.request_id;
+    tokio::spawn(async move {
+        let terminal = match analyze_and_store(&state, &payload, request_id, Some(tx.clone())).await
+        {
+            Ok(report) => ScanProgressEvent::Completed {
+                report: Box::new(report),
+            },
+            Err(err) => {
+                let (code, message) = err.code_and_message();
+                ScanProgressEvent::Failed { code, message }
+            }
+        };
+        let _ = tx.send(terminal);
+    });
+
+    let lines = UnboundedReceiverStream::new(rx).map(|event| {
+        let mut line = serde_json::to_vec(&event).unwrap_or_default();
+        line.push(b'\n');
+        Ok::<_, std::convert::Infallible>(Bytes::from(line))
+    });
+
+    let mut response = Response::new(Body::from_stream(lines));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(response)
 }
 
 async fn list_scans(
@@ -385,6 +448,24 @@ async fn triage_url(
     let decision = state
         .triage_engine
         .evaluate(&payload)
+        .await
+        .map_err(|err| map_harness_error(err, ctx.request_id))?;
+
+    Ok(Json(decision))
+}
+
+async fn triage_chat(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<ChatTriageRequest>,
+) -> Result<Json<TriageResponse>, AppError> {
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+
+    let decision = state
+        .triage_engine
+        .evaluate_chat(&payload)
         .await
         .map_err(|err| map_harness_error(err, ctx.request_id))?;
 

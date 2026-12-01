@@ -5,6 +5,7 @@ pub mod file_guard;
 pub mod local_store;
 pub mod prefilter;
 pub mod qr_decoder;
+pub mod scan_client;
 pub mod snip_capture;
 pub mod tray;
 pub mod window_manager;
@@ -22,6 +23,11 @@ use snip_capture::{
     set_snip_shortcut, show_snip_window, start_manual_snip, SnipState,
 };
 use std::sync::Arc;
+
+#[tauri::command]
+fn get_scan_progress() -> Option<scan_client::ScanProgressSnapshot> {
+    scan_client::current_progress()
+}
 
 #[tauri::command]
 fn get_windows_accent_color() -> Option<String> {
@@ -240,6 +246,7 @@ pub fn run() {
             show_snip_window,
             cancel_snip_capture,
             complete_snip_capture,
+            get_scan_progress,
             get_windows_accent_color,
             set_window_theme,
             set_close_to_tray,

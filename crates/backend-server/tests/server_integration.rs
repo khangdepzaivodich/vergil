@@ -7,13 +7,13 @@ use scam_detectors::DetectorConfig;
 use serde_json::json;
 use shared_contract::{
     ApiError, ApiErrorCode, DbStatus, HealthResponse, LivenessResponse, ProviderKindDto,
-    ProviderSettingsResponse, RecommendedAction, RiskLevel, ScanReport, TestLayaResponse,
-    TestProviderResponse, TriageDecision, TriageResponse, TriageSource,
+    ProviderSettingsResponse, RecommendedAction, RiskLevel, ScanProgressEvent, ScanReport,
+    TestLayaResponse, TestProviderResponse, TriageDecision, TriageResponse, TriageSource,
 };
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use uuid::Uuid;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -760,5 +760,254 @@ async fn live_cli_e2e_agy_and_codex_connect_test_persist_and_scan() -> TestResul
     assert!(!report.verify_questions.is_empty());
 
     let _ = fs::remove_file(&tmp_settings);
+    Ok(())
+}
+
+async fn read_ndjson_events(
+    body: Body,
+) -> Result<Vec<ScanProgressEvent>, Box<dyn std::error::Error>> {
+    let bytes = body.collect().await?.to_bytes();
+    let text = String::from_utf8(bytes.to_vec())?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Ok(serde_json::from_str::<ScanProgressEvent>(l)?))
+        .collect()
+}
+
+fn stream_request(body: &'static str) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+    Ok(Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/scans/stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))?)
+}
+
+#[tokio::test]
+async fn scan_stream_reports_progress_then_a_completed_report() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-4o-mini",
+            "choices": [{ "message": { "content": json!({
+                "score": 94,
+                "confidence": 0.95,
+                "signals": ["OTP_REQUEST"],
+                "summaryVi": "Giả mạo MoMo đòi mã OTP.",
+                "headlineVi": "Cảnh báo nguy hiểm: Giả mạo MoMo",
+                "explanationVi": "Trang momo-vn.com giả mạo ví MoMo.",
+                "reasonsVi": ["Tên miền giả mạo MoMo"],
+                "verifyQuestions": [{
+                    "questionVi": "Người gửi có thực sự yêu cầu bạn nhập OTP không?",
+                    "safeAnswerHintVi": "MoMo không yêu cầu OTP qua link lạ."
+                }],
+                "shareableSummaryVi": "[Vergil] Cảnh báo momo-vn.com"
+            }).to_string() } }]
+        })))
+        .mount(&server)
+        .await;
+
+    let harness_cfg = HarnessConfig {
+        openai_compat: OpenAiCompatConfig {
+            base_url: format!("{}/v1", server.uri()),
+            api_key: "sk-test-key".to_owned(),
+            model: "gpt-4o-mini".to_owned(),
+            vision_model: None,
+            use_json_schema_format: false,
+        },
+        ..HarnessConfig::default()
+    };
+    let app = build_router(AppState::with_harness(
+        ServerConfig::default(),
+        None,
+        harness_cfg,
+        DetectorConfig::default(),
+    )?);
+
+    let res = app
+        .oneshot(stream_request(
+            r#"{"channel":"WEB_URL","input":{"type":"URL","url":"https://momo-vn.com/qua","extractedText":"Nhập OTP"}}"#,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/x-ndjson; charset=utf-8")
+    );
+
+    let events = read_ndjson_events(res.into_body()).await?;
+    assert!(matches!(
+        events.first(),
+        Some(ScanProgressEvent::Started { .. })
+    ));
+    let Some(ScanProgressEvent::Completed { report }) = events.last() else {
+        return Err("stream must end with COMPLETED".into());
+    };
+    assert_eq!(report.risk_level, RiskLevel::Critical);
+    assert_eq!(
+        events.iter().filter(|e| e.is_terminal()).count(),
+        1,
+        "exactly one terminal event"
+    );
+    let finished_domain = events.iter().any(|e| {
+        matches!(
+            e,
+            ScanProgressEvent::AgentFinished {
+                agent: shared_contract::AgentKind::Domain,
+                ..
+            }
+        )
+    });
+    assert!(finished_domain, "domain agent progress must be streamed");
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, ScanProgressEvent::Fused { .. })));
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_stream_ends_with_failed_event_when_provider_is_unconfigured() -> TestResult {
+    let app = test_app(ServerConfig::default())?;
+    let res = app
+        .oneshot(stream_request(
+            r#"{"channel":"WEB_URL","input":{"type":"URL","url":"https://momo-vn.com/qua"}}"#,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let events = read_ndjson_events(res.into_body()).await?;
+    let Some(ScanProgressEvent::Failed { code, .. }) = events.last() else {
+        return Err("stream must end with FAILED".into());
+    };
+    assert_eq!(*code, ApiErrorCode::ServiceUnavailable);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_stream_rejects_invalid_input_before_streaming() -> TestResult {
+    let app = test_app(ServerConfig::default())?;
+    let res = app
+        .oneshot(stream_request(
+            r#"{"channel":"WEB_URL","input":{"type":"URL","url":"javascript:alert(1)"}}"#,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+async fn put_laya(app: &axum::Router, laya: serde_json::Value) -> TestResult {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/providers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "layaTriage": laya }).to_string()))?,
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    Ok(())
+}
+
+fn chat_triage_request(body: &str) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+    Ok(Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/triage/chat")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))?)
+}
+
+#[tokio::test]
+async fn chat_triage_is_decided_by_laya_with_chat_specific_questions() -> TestResult {
+    let laya_server = MockServer::start().await;
+    // Only answers when the request uses the chat layout and chat question wording.
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(body_string_contains("Message: "))
+        .and(body_string_contains("copied chat message"))
+        .and(body_string_contains("chuyen khoan"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "answers": {
+                "needs_scam_scan": { "type": "noul", "noul": 0.93 },
+                "site_category": { "type": "choice", "choice": "suspicious_unknown", "confidence": 0.9 }
+            }
+        })))
+        .mount(&laya_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(body_string_contains("Message: "))
+        .and(body_string_contains("bao cao"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "answers": {
+                "needs_scam_scan": { "type": "noul", "noul": 0.04 },
+                "site_category": { "type": "choice", "choice": "benign_routine", "confidence": 0.95 }
+            }
+        })))
+        .mount(&laya_server)
+        .await;
+
+    let app = test_app(ServerConfig::default())?;
+    put_laya(
+        &app,
+        json!({ "enabled": true, "mode": "REMOTE_HTTP", "baseUrl": laya_server.uri(), "threshold": 0.45 }),
+    )
+    .await?;
+
+    // Unaccented scam text: a keyword list missed this; Laya decides instead.
+    let scam = app
+        .clone()
+        .oneshot(chat_triage_request(
+            r#"{"text":"chuyen khoan gap cho em truoc 12h nhe anh","sourceApp":"Zalo PC"}"#,
+        )?)
+        .await?;
+    assert_eq!(scam.status(), StatusCode::OK);
+    let scam: TriageResponse = read_json(scam.into_body()).await?;
+    assert!(scam.should_scan);
+    assert_eq!(scam.decision, TriageDecision::ScanLayaSuspicious);
+    assert_eq!(scam.source, TriageSource::LayaSystemOne);
+
+    let benign = app
+        .clone()
+        .oneshot(chat_triage_request(
+            r#"{"text":"mai gui bao cao tien do tuan cho nhom nhe","sourceApp":"Zalo PC"}"#,
+        )?)
+        .await?;
+    assert_eq!(benign.status(), StatusCode::OK);
+    let benign: TriageResponse = read_json(benign.into_body()).await?;
+    assert!(!benign.should_scan);
+    assert_eq!(benign.decision, TriageDecision::SkipLayaBenign);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_triage_fails_honestly_when_laya_is_disabled_or_unreachable() -> TestResult {
+    let app = test_app(ServerConfig::default())?;
+
+    put_laya(&app, json!({ "enabled": false })).await?;
+    let disabled = app
+        .clone()
+        .oneshot(chat_triage_request(r#"{"text":"chuyen khoan gap"}"#)?)
+        .await?;
+    assert_eq!(disabled.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Nothing listens on port 9: Laya is unreachable, so no verdict may be invented.
+    put_laya(
+        &app,
+        json!({ "enabled": true, "mode": "REMOTE_HTTP", "baseUrl": "http://127.0.0.1:9" }),
+    )
+    .await?;
+    let unreachable = app
+        .clone()
+        .oneshot(chat_triage_request(r#"{"text":"chuyen khoan gap"}"#)?)
+        .await?;
+    assert_ne!(unreachable.status(), StatusCode::OK);
+
+    let empty = app
+        .oneshot(chat_triage_request(r#"{"text":"   "}"#)?)
+        .await?;
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }

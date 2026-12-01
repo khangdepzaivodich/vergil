@@ -10,6 +10,7 @@ import { Sidebar, type NavTab } from "./components/Sidebar.js";
 import { HistoryView } from "./views/HistoryView.js";
 import { MonitorView } from "./views/MonitorView.js";
 import { OverlayView } from "./views/OverlayView.js";
+import { ProgressView } from "./views/ProgressView.js";
 import { ProviderSettingsView } from "./views/ProviderSettingsView.js";
 import { SettingsView } from "./views/SettingsView.js";
 import { SnipIntroView } from "./views/SnipIntroView.js";
@@ -47,6 +48,9 @@ export function App() {
 
   if (hashRoute.startsWith("#/overlay")) {
     return <OverlayView client={client} />;
+  }
+  if (hashRoute.startsWith("#/progress")) {
+    return <ProgressView />;
   }
   if (hashRoute.startsWith("#/toast")) {
     return <ToastView />;

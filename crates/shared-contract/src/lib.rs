@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod ipc;
+pub mod progress;
 pub mod provider_config;
 pub mod redaction;
 pub mod triage;
@@ -16,6 +17,7 @@ pub use ipc::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, DesktopIpcState, MonthlyStats,
     ProtectionMode, ProtectionStatus, ScanStartedEvent,
 };
+pub use progress::{AgentRunStatus, ScanProgressEvent};
 pub use provider_config::{
     mask_api_key_hint, CliAuthStatus, CliHarnessStatus, CliLoginRequest, CliLoginResponse,
     ConnectCliProviderRequest, ConnectCliProviderResponse, LayaModeDto, LayaTriageSettingsUpdate,
@@ -25,8 +27,9 @@ pub use provider_config::{
 };
 pub use redaction::{build_safe_preview, redact_sensitive_text, redact_url_for_preview};
 pub use triage::{
-    TestLayaResponse, TriageDecision, TriageRequest, TriageResponse, TriageSource,
-    MAX_BROWSER_NAME_LEN, MAX_PAGE_EXCERPT_LEN, MAX_WINDOW_TITLE_LEN,
+    ChatTriageRequest, TestLayaResponse, TriageDecision, TriageRequest, TriageResponse,
+    TriageSource, MAX_BROWSER_NAME_LEN, MAX_CHAT_TRIAGE_TEXT_LEN, MAX_PAGE_EXCERPT_LEN,
+    MAX_WINDOW_TITLE_LEN,
 };
 pub use types::{
     AgentFinding, AgentKind, DbStatus, EntryPoint, FeedbackRequest, FeedbackResponse,

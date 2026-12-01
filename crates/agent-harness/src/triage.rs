@@ -39,8 +39,18 @@ impl ThreatLookup for NoopThreatLookup {
     }
 }
 
+/// What Laya is asked to classify. Each subject gets its own state layout and questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayaSubject {
+    /// An open browser tab: `url`, `host`, title and optional page excerpt.
+    WebPage,
+    /// A copied chat message: `page_excerpt` holds the text, `browser_name` the chat app.
+    ChatMessage,
+}
+
 #[derive(Debug, Clone)]
 pub struct LayaTriageInput<'a> {
+    pub subject: LayaSubject,
     pub url: &'a str,
     pub host: &'a str,
     pub window_title: Option<&'a str>,
@@ -218,7 +228,7 @@ impl LocalLayaRuntime {
         let (label, agent) = self.ensure_loaded(cfg).await?;
         let started = Instant::now();
         let state = build_triage_state(input);
-        let questions = build_local_questions();
+        let questions = build_local_questions(input.subject);
         let threshold = cfg.threshold;
 
         let answers = tokio::task::spawn_blocking(move || agent.system_one(&state, &questions))
@@ -282,6 +292,7 @@ impl LocalLayaRuntime {
     pub async fn test_connection(&self, cfg: &LayaTriageConfig) -> TestLayaResponse {
         let started = Instant::now();
         let probe = LayaTriageInput {
+            subject: LayaSubject::WebPage,
             url: "https://example.com/docs/getting-started",
             host: "example.com",
             window_title: Some("Getting Started Documentation"),
@@ -433,6 +444,15 @@ async fn download_checkpoint(hf_repo: &str, target_dir: &Path) -> Result<(), Har
 }
 
 fn build_triage_state(input: &LayaTriageInput<'_>) -> Value {
+    if input.subject == LayaSubject::ChatMessage {
+        let mut lines = Vec::new();
+        if let Some(app) = input.browser_name.map(str::trim).filter(|s| !s.is_empty()) {
+            lines.push(format!("Chat app: {app}"));
+        }
+        let text = input.page_excerpt.map(str::trim).unwrap_or_default();
+        lines.push(format!("Message: {}", redact_sensitive_text(text)));
+        return Value::String(lines.join("\n"));
+    }
     let mut lines = vec![
         format!("URL: {}", redact_sensitive_text(input.url)),
         format!("Domain: {}", input.host),
@@ -446,7 +466,10 @@ fn build_triage_state(input: &LayaTriageInput<'_>) -> Value {
     Value::String(lines.join("\n"))
 }
 
-fn build_local_questions() -> Vec<(String, Question)> {
+fn build_local_questions(subject: LayaSubject) -> Vec<(String, Question)> {
+    if subject == LayaSubject::ChatMessage {
+        return build_local_chat_questions();
+    }
     vec![(
         "site_category".to_owned(),
         Question {
@@ -473,6 +496,67 @@ fn build_local_questions() -> Vec<(String, Question)> {
     )]
 }
 
+/// Laya question for copied chat text. The category names match the webpage question so the
+/// verdict logic (`benign_routine` vs. everything else) is shared.
+fn build_local_chat_questions() -> Vec<(String, Question)> {
+    vec![(
+        "site_category".to_owned(),
+        Question {
+            qtype: QType::Choice,
+            instructions: "What kind of chat message is this?".to_owned(),
+            choice_criteria: vec![
+                (
+                    "benign_routine".to_owned(),
+                    Some("Ordinary personal, family, work, or social conversation with no request for money, codes, or credentials".to_owned()),
+                ),
+                (
+                    "sensitive_financial".to_owned(),
+                    Some("Talks about bank accounts, payments, transfers, or account details".to_owned()),
+                ),
+                (
+                    "scam_or_phishing".to_owned(),
+                    Some("Asks for an OTP, password, or card number; urgent money transfer; prize, refund, or loan offer; impersonates police, a bank, or a government office; or asks to install an app or remote-access tool".to_owned()),
+                ),
+            ],
+            score_criteria: Vec::new(),
+            noul_true: None,
+            noul_false: None,
+        },
+    )]
+}
+
+fn remote_questions(subject: LayaSubject) -> BTreeMap<String, Value> {
+    let (scan_instr, cat_instr, criteria) = match subject {
+        LayaSubject::WebPage => (
+            "Should a real-time anti-scam scanner inspect this active browser tab? Answer yes if the URL or title suggests banking, e-wallets, login, OTP, payment, checkout, downloads, prizes, refunds, government services, or an unfamiliar/suspicious domain; answer no for routine benign sites like docs, search, news, coding, or video streaming.",
+            "Classify the security triage category of this webpage.",
+            json!({
+                "benign_routine": "Routine reading, documentation, search, media, or productivity on a regular site",
+                "sensitive_transaction": "Login, banking, e-wallet, payment, OTP verification, or government portal",
+                "suspicious_unknown": "Unfamiliar domain, prize/refund claim, urgent verification, download trap, or brand impersonation"
+            }),
+        ),
+        LayaSubject::ChatMessage => (
+            "Should a real-time anti-scam scanner analyse this copied chat message in depth? Answer yes if it mentions OTP or verification codes, passwords, card numbers, bank accounts, money transfers, prizes, refunds, loans, police or government officials, app installs, or remote-access tools; answer no for ordinary conversation.",
+            "Classify the security triage category of this chat message.",
+            json!({
+                "benign_routine": "Ordinary personal, family, work, or social conversation",
+                "sensitive_transaction": "Discusses payments, transfers, or account details",
+                "suspicious_unknown": "Requests codes or credentials, urgent transfers, prizes or refunds, impersonation, or app/remote-tool installs"
+            }),
+        ),
+    };
+    let mut questions = BTreeMap::new();
+    questions.insert(
+        "needs_scam_scan".to_owned(),
+        json!({ "type": "noul", "instructions": scan_instr }),
+    );
+    questions.insert(
+        "site_category".to_owned(),
+        json!({ "type": "choice", "instructions": cat_instr, "criteria": criteria }),
+    );
+    questions
+}
 #[derive(Debug, Serialize)]
 struct SystemOneRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -539,26 +623,7 @@ impl LayaSystemOneClient {
         let started = Instant::now();
         let state = build_triage_state(input);
 
-        let mut questions = BTreeMap::new();
-        questions.insert(
-            "needs_scam_scan".to_owned(),
-            json!({
-                "type": "noul",
-                "instructions": "Should a real-time anti-scam scanner inspect this active browser tab? Answer yes if the URL or title suggests banking, e-wallets, login, OTP, payment, checkout, downloads, prizes, refunds, government services, or an unfamiliar/suspicious domain; answer no for routine benign sites like docs, search, news, coding, or video streaming."
-            }),
-        );
-        questions.insert(
-            "site_category".to_owned(),
-            json!({
-                "type": "choice",
-                "instructions": "Classify the security triage category of this webpage.",
-                "criteria": {
-                    "benign_routine": "Routine reading, documentation, search, media, or productivity on a regular site",
-                    "sensitive_transaction": "Login, banking, e-wallet, payment, OTP verification, or government portal",
-                    "suspicious_unknown": "Unfamiliar domain, prize/refund claim, urgent verification, download trap, or brand impersonation"
-                }
-            }),
-        );
+        let questions = remote_questions(input.subject);
 
         let payload = SystemOneRequest {
             model: self.config.model.clone(),
@@ -639,6 +704,7 @@ impl LayaSystemOneClient {
     pub async fn test_connection(&self) -> TestLayaResponse {
         let started = Instant::now();
         let probe = LayaTriageInput {
+            subject: LayaSubject::WebPage,
             url: "https://example.com/docs",
             host: "example.com",
             window_title: Some("Documentation"),

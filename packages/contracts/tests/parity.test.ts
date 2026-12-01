@@ -4,12 +4,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   ApiErrorSchema,
+  ChatTriageRequestSchema,
   DesktopIpcStateSchema,
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
   ProviderSettingsResponseSchema,
   SCHEMA_VERSION,
+  ScanProgressEventSchema,
   ScanReportSchema,
   ScanRequestSchema,
   ThreatListPageSchema,
@@ -93,5 +95,43 @@ describe("Golden JSON fixture parity (Rust <-> TypeScript)", () => {
         input: { type: "URL", url: "not a valid url" },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("Scan progress stream fixture parity", () => {
+  it("parses every progress event variant and ends with a terminal event", () => {
+    const events = (loadFixture("scan_progress_events.json") as unknown[]).map((e) =>
+      ScanProgressEventSchema.parse(e),
+    );
+    expect(events.map((e) => e.type)).toEqual([
+      "STARTED",
+      "AGENT_STARTED",
+      "AGENT_FINISHED",
+      "AGENT_FINISHED",
+      "FUSED",
+      "AGENT_STARTED",
+      "AGENT_FINISHED",
+      "COMPLETED",
+      "FAILED",
+    ]);
+  });
+
+  it("rejects an unknown event type and an out-of-range score", () => {
+    expect(ScanProgressEventSchema.safeParse({ type: "NOPE" }).success).toBe(false);
+    expect(
+      ScanProgressEventSchema.safeParse({
+        type: "FUSED",
+        riskScore: 101,
+        riskLevel: "LOW",
+      }).success,
+    ).toBe(false);
+  });
+});
+describe("Chat triage request parity", () => {
+  it("parses the shared fixture and enforces the same limits as Rust", () => {
+    const req = ChatTriageRequestSchema.parse(loadFixture("chat_triage_request.json"));
+    expect(req.sourceApp).toBe("Zalo PC");
+    expect(ChatTriageRequestSchema.safeParse({ text: "   " }).success).toBe(false);
+    expect(ChatTriageRequestSchema.safeParse({ text: "a".repeat(2001) }).success).toBe(false);
   });
 });

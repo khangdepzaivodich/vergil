@@ -1,13 +1,18 @@
 use crate::commands::{DesktopRuntimeState, PendingAlert, ScanErrorEvent};
 use shared_contract::{ProtectionMode, RecommendedAction, RiskLevel, ScanReport};
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
 pub const TOAST_WINDOW_LABEL: &str = "toast";
+pub const PROGRESS_WINDOW_LABEL: &str = "progress";
 
 const OVERLAY_ROUTE: &str = "index.html#/overlay";
 const TOAST_ROUTE: &str = "index.html#/toast";
+const PROGRESS_ROUTE: &str = "index.html#/progress";
+
+const PROGRESS_WIDTH: u32 = 380;
+const PROGRESS_HEIGHT: u32 = 300;
 
 const OVERLAY_WIDTH: f64 = 640.0;
 const OVERLAY_HEIGHT: f64 = 580.0;
@@ -200,70 +205,95 @@ fn open_or_show_overlay(app: &AppHandle) {
 }
 
 fn open_or_show_toast(app: &AppHandle) {
-    let (pos_x, pos_y) = resolve_toast_logical_position(app);
+    show_corner_window(
+        app,
+        TOAST_WINDOW_LABEL,
+        TOAST_ROUTE,
+        "Cảnh báo — Vergil",
+        TOAST_WIDTH,
+        TOAST_HEIGHT,
+    );
+}
 
-    if let Some(win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
-        let _ = win.set_position(LogicalPosition::new(f64::from(pos_x), f64::from(pos_y)));
+/// Shows the small, non-focus-stealing "scan progress" window in the bottom-right corner.
+pub fn show_progress_window(app: &AppHandle) {
+    show_corner_window(
+        app,
+        PROGRESS_WINDOW_LABEL,
+        PROGRESS_ROUTE,
+        "Vergil đang quét",
+        PROGRESS_WIDTH,
+        PROGRESS_HEIGHT,
+    );
+}
+
+fn show_corner_window(
+    app: &AppHandle,
+    label: &str,
+    route: &str,
+    title: &str,
+    width: u32,
+    height: u32,
+) {
+    if let Some(win) = app.get_webview_window(label) {
+        place_bottom_right(&win);
         let _ = win.set_always_on_top(true);
         let _ = win.show();
         return;
     }
 
-    if let Ok(win) = WebviewWindowBuilder::new(
-        app,
-        TOAST_WINDOW_LABEL,
-        WebviewUrl::App(PathBuf::from(TOAST_ROUTE)),
-    )
-    .title("Cảnh báo — Vergil")
-    .inner_size(f64::from(TOAST_WIDTH), f64::from(TOAST_HEIGHT))
-    .position(f64::from(pos_x), f64::from(pos_y))
-    .always_on_top(true)
-    .decorations(false)
-    .resizable(false)
-    .skip_taskbar(true)
-    .focused(false)
-    .build()
+    // Built hidden, then placed using the window's real physical size, so the result is correct
+    // at any display scaling. Positioning with pre-converted logical values put windows partly
+    // off-screen at 125% scaling.
+    if let Ok(win) = WebviewWindowBuilder::new(app, label, WebviewUrl::App(PathBuf::from(route)))
+        .title(title)
+        .inner_size(f64::from(width), f64::from(height))
+        .visible(false)
+        .always_on_top(true)
+        .decorations(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .focused(false)
+        .build()
     {
+        place_bottom_right(&win);
         let _ = win.show();
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn resolve_toast_logical_position(app: &AppHandle) -> (i32, i32) {
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let scale = if monitor.scale_factor() > 0.0 {
-            monitor.scale_factor()
-        } else {
-            1.0
-        };
-        let pos = monitor.position();
-        let size = monitor.size();
-        let mon_x = (f64::from(pos.x) / scale).round() as i32;
-        let mon_y = (f64::from(pos.y) / scale).round() as i32;
-        let mon_w = (f64::from(size.width) / scale).round().max(0.0) as u32;
-        let mon_h = (f64::from(size.height) / scale).round().max(0.0) as u32;
-        return compute_toast_position(
-            mon_x,
-            mon_y,
-            mon_w,
-            mon_h,
-            TOAST_WIDTH,
-            TOAST_HEIGHT,
-            TOAST_MARGIN,
-            TOAST_TASKBAR_OFFSET,
-        );
+/// Moves `win` to the bottom-right corner of its monitor, above the taskbar, in physical pixels.
+#[allow(clippy::cast_possible_truncation)]
+fn place_bottom_right(win: &tauri::WebviewWindow) {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let (Some(monitor), Ok(outer)) = (monitor, win.outer_size()) else {
+        return;
+    };
+    let scale = if monitor.scale_factor() > 0.0 {
+        monitor.scale_factor()
+    } else {
+        1.0
+    };
+    let px = |v: i32| (f64::from(v) * scale).round() as i32;
+    let (x, y) = compute_toast_position(
+        monitor.position().x,
+        monitor.position().y,
+        monitor.size().width,
+        monitor.size().height,
+        outer.width,
+        outer.height,
+        px(TOAST_MARGIN),
+        px(TOAST_TASKBAR_OFFSET),
+    );
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+pub fn close_progress_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(PROGRESS_WINDOW_LABEL) {
+        let _ = win.close();
     }
-
-    compute_toast_position(
-        0,
-        0,
-        1280,
-        720,
-        TOAST_WIDTH,
-        TOAST_HEIGHT,
-        TOAST_MARGIN,
-        TOAST_TASKBAR_OFFSET,
-    )
 }
 
 pub fn close_alert_windows(app: &AppHandle) {

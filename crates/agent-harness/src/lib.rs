@@ -29,7 +29,7 @@ pub use guardrails::{
     extract_json_value, parse_typed_json, validate_agent_finding_bounds, wrap_untrusted,
     MAX_PROMPT_CHARS,
 };
-pub use orchestrator::{BudgetProvider, Orchestrator};
+pub use orchestrator::{BudgetProvider, Orchestrator, ProgressSink};
 pub use provider::{
     default_settings_path, from_provider_dto, is_binary_available, load_persisted_settings,
     parse_agy_models, pick_default_agy_model, probe_cli_harness, resolve_cli_binary,
@@ -38,6 +38,6 @@ pub use provider::{
     OpenAiCompatibleProvider, PersistedProviderSettings, ProviderManager, ProviderRegistry,
 };
 pub use triage::{
-    is_local_laya_checkpoint_ready, LayaSystemOneClient, LayaTriageInput, LayaTriageVerdict,
-    LocalLayaRuntime, NoopThreatLookup, ThreatLookup,
+    is_local_laya_checkpoint_ready, LayaSubject, LayaSystemOneClient, LayaTriageInput,
+    LayaTriageVerdict, LocalLayaRuntime, NoopThreatLookup, ThreatLookup,
 };

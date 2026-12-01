@@ -3,7 +3,8 @@ use shared_contract::{
     build_safe_preview, is_private_or_reserved_ip, mask_api_key_hint, redact_sensitive_text,
     redact_url_for_preview, validate_public_http_url, ApiError, DesktopIpcState, FeedbackRequest,
     FeedbackResponse, HealthResponse, PaginatedResult, PaginationQuery, ProviderSettingsResponse,
-    ScanChannel, ScanInput, ScanReport, ScanRequest, ThreatEntry, SCHEMA_VERSION,
+    ScanChannel, ScanInput, ScanProgressEvent, ScanReport, ScanRequest, ThreatEntry,
+    SCHEMA_VERSION,
 };
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -245,4 +246,33 @@ fn cli_connect_and_login_validation_enforces_cli_providers_and_safe_models() {
         provider: ProviderKindDto::CliCodex,
     };
     assert!(ok_login.validate().is_ok());
+}
+
+#[test]
+fn scan_progress_stream_fixture_roundtrips_and_marks_terminal_events() -> TestResult {
+    let events: Vec<ScanProgressEvent> = assert_roundtrip("scan_progress_events.json")?;
+    assert_eq!(events.len(), 9);
+    let terminal: Vec<bool> = events.iter().map(ScanProgressEvent::is_terminal).collect();
+    assert_eq!(
+        terminal,
+        [false, false, false, false, false, false, false, true, true]
+    );
+    Ok(())
+}
+
+#[test]
+fn chat_triage_request_fixture_roundtrips_and_validates() -> TestResult {
+    let req: shared_contract::ChatTriageRequest = assert_roundtrip("chat_triage_request.json")?;
+    req.validate().map_err(|e| format!("{e:?}"))?;
+    let blank = shared_contract::ChatTriageRequest {
+        text: "  ".to_owned(),
+        source_app: None,
+    };
+    assert!(blank.validate().is_err());
+    let too_long = shared_contract::ChatTriageRequest {
+        text: "a".repeat(shared_contract::MAX_CHAT_TRIAGE_TEXT_LEN + 1),
+        source_app: None,
+    };
+    assert!(too_long.validate().is_err());
+    Ok(())
 }
