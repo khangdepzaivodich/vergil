@@ -193,6 +193,7 @@ impl ProviderManager {
     pub async fn warmup_cli_probes(&self) {
         let cfg = self.current_config();
         let statuses = self.probe_all_clis(&cfg).await;
+        self.heal_stale_cli_models(&cfg, &statuses);
         let ready_count = statuses
             .iter()
             .filter(|s| s.auth_status == CliAuthStatus::Authenticated)
@@ -202,6 +203,46 @@ impl ProviderManager {
             ready_count,
             "probed local CLI harnesses at startup"
         );
+    }
+
+    /// A persisted CLI model that the CLI no longer lists makes every scan fail. Replace it with
+    /// the model the probe validated.
+    fn heal_stale_cli_models(&self, cfg: &HarnessConfig, statuses: &[CliHarnessStatus]) {
+        let mut fixes = BTreeMap::new();
+        for status in statuses {
+            if status.auth_status != CliAuthStatus::Authenticated
+                || status.available_models.is_empty()
+            {
+                continue;
+            }
+            let stored = cfg
+                .cli_harness
+                .model_for(from_provider_dto(status.provider));
+            let is_stale = stored.is_some_and(|m| !status.available_models.iter().any(|k| k == m));
+            if let (true, Some(valid)) = (is_stale, status.selected_model.as_ref()) {
+                tracing::warn!(
+                    event = "cli_model_stale_replaced",
+                    provider = ?status.provider,
+                    stale = stored.unwrap_or_default(),
+                    replacement = %valid,
+                    "persisted CLI model is no longer offered by the CLI"
+                );
+                fixes.insert(status.provider, valid.clone());
+            }
+        }
+        if fixes.is_empty() {
+            return;
+        }
+        let patch = UpdateProviderSettingsRequest {
+            default_provider: None,
+            agent_overrides: None,
+            openai_compat: None,
+            laya_triage: None,
+            cli_models: Some(fixes),
+        };
+        if let Err(err) = self.update(&patch) {
+            tracing::warn!(event = "cli_model_heal_failed", error = %err, "could not persist CLI model fix");
+        }
     }
 
     pub async fn evaluate_laya(
@@ -304,6 +345,29 @@ impl ProviderManager {
             cli_models.insert(req.provider, model.clone());
         } else if let Some(explicit) = &req.model {
             cli_models.insert(req.provider, explicit.trim().to_owned());
+        }
+
+        // Authentication alone does not prove scans will work (bad model, broken flags), so
+        // run one real request with the exact model before persisting the provider.
+        let mut verify_cfg = cfg.clone();
+        if let Some(model) = cli_models.get(&req.provider) {
+            verify_cfg
+                .cli_harness
+                .set_model(from_provider_dto(req.provider), Some(model.clone()));
+        }
+        let verification = Self::ping_provider(from_provider_dto(req.provider), verify_cfg).await;
+        if !verification.ok {
+            return ConnectCliProviderResponse {
+                ok: false,
+                provider: req.provider,
+                auth_status: CliAuthStatus::Unavailable,
+                message: format!(
+                    "{} đã đăng nhập nhưng không trả lời được yêu cầu thử: {}",
+                    cli_kind.display_name(),
+                    verification.message
+                ),
+                settings: None,
+            };
         }
 
         let patch = UpdateProviderSettingsRequest {
@@ -473,6 +537,11 @@ impl ProviderManager {
             (kind, guard.config.clone())
         };
 
+        Self::ping_provider(kind, cfg).await
+    }
+
+    /// Sends one real JSON request through `kind` so a "connected" state means a model answered.
+    async fn ping_provider(kind: ProviderKind, cfg: HarnessConfig) -> TestProviderResponse {
         let started = Instant::now();
         let dto = to_provider_dto(kind);
 
@@ -618,7 +687,11 @@ fn build_settings_view(
             .map(|item| {
                 let mut entry = item.clone();
                 if let Some(model) = cfg.cli_harness.model_for(from_provider_dto(entry.provider)) {
-                    entry.selected_model = Some(model.to_owned());
+                    let still_offered = entry.available_models.is_empty()
+                        || entry.available_models.iter().any(|m| m == model);
+                    if still_offered {
+                        entry.selected_model = Some(model.to_owned());
+                    }
                 }
                 entry
             })

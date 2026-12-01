@@ -14,7 +14,8 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 const DEFAULT_ALLOWED_BINARIES: &[&str] = &["claude", "codex", "antigravity", "agy"];
-const PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
+// `agy models` alone takes ~2.5s and startup probes run alongside Laya warmup, so 3.5s was flaky.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_WINDOWS_ARG_PROMPT_CHARS: usize = 26_000;
 const MAX_STDERR_SNIPPET_CHARS: usize = 240;
 
@@ -72,12 +73,12 @@ impl CliHarnessKind {
                 "-c".to_owned(),
                 "model_reasoning_effort=\"low\"".to_owned(),
             ],
+            // Antigravity encodes reasoning effort in the model name (`...-low`), and some models
+            // reject an explicit `--effort`, so effort is never passed as a separate flag.
             Self::Antigravity => vec![
                 "--output-format".to_owned(),
                 "json".to_owned(),
                 "--disable-slash-commands".to_owned(),
-                "--effort".to_owned(),
-                "low".to_owned(),
             ],
         }
     }
@@ -179,6 +180,10 @@ pub fn resolve_cli_binary(kind: CliHarnessKind, configured_bin: &str) -> Option<
         }
     }
 
+    if let Some(found) = npm_shim_native_binary(kind) {
+        return Some(found);
+    }
+
     standard_install_candidates(kind)
         .into_iter()
         .find(|candidate| {
@@ -188,6 +193,38 @@ pub fn resolve_cli_binary(kind: CliHarnessKind, configured_bin: &str) -> Option<
                     .to_str()
                     .is_some_and(|s| validate_allowed_binary(s, DEFAULT_ALLOWED_BINARIES).is_ok())
         })
+}
+
+/// Windows npm installs expose `claude.cmd` whose `bin\claude.exe` is only a tiny launcher stub;
+/// the runnable native binary ships in a nested platform package. Resolve that real binary so
+/// Claude works without `cmd /C`. The size floor rejects the stub.
+fn npm_shim_native_binary(kind: CliHarnessKind) -> Option<PathBuf> {
+    const MIN_NATIVE_BYTES: u64 = 1_000_000;
+    if !cfg!(windows) || kind != CliHarnessKind::Claude {
+        return None;
+    }
+    let path_var = env::var_os("PATH")?;
+    let package = ["node_modules", "@anthropic-ai", "claude-code"];
+    for dir in env::split_paths(&path_var) {
+        if !dir.join("claude.cmd").is_file() {
+            continue;
+        }
+        let pkg_root: PathBuf = package.iter().fold(dir.clone(), |acc, part| acc.join(part));
+        let nested = pkg_root.join("node_modules").join("@anthropic-ai");
+        for candidate in [
+            nested.join("claude-code-win32-x64").join("claude.exe"),
+            nested.join("claude-code-win32-arm64").join("claude.exe"),
+            pkg_root.join("bin").join("claude.exe"),
+        ] {
+            if candidate
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() >= MIN_NATIVE_BYTES)
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn push_unique<'a>(list: &mut Vec<&'a str>, value: &'a str) {
@@ -507,10 +544,7 @@ async fn probe_antigravity(
             let models = parse_agy_models(&stdout);
 
             if out.status.success() && !models.is_empty() {
-                let chosen = selected_model
-                    .filter(|m| !m.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| pick_default_agy_model(&models));
+                let chosen = choose_agy_model(selected_model, &models);
                 CliHarnessStatus {
                     provider: ProviderKindDto::CliAntigravity,
                     binary: binary_display.to_owned(),
@@ -777,6 +811,17 @@ pub fn parse_agy_models(stdout: &str) -> Vec<String> {
     models
 }
 
+/// Keeps the stored model only while the CLI still lists it. A stale model makes every scan fail,
+/// so otherwise fall back to a live default.
+#[must_use]
+pub fn choose_agy_model(selected: Option<&str>, available: &[String]) -> Option<String> {
+    selected
+        .map(str::trim)
+        .filter(|m| available.iter().any(|known| known == m))
+        .map(str::to_owned)
+        .or_else(|| pick_default_agy_model(available))
+}
+
 #[must_use]
 pub fn pick_default_agy_model(models: &[String]) -> Option<String> {
     for preferred in ["gemini-3.8-flash-low", "gemini-4-hydrogen-low"] {
@@ -1000,8 +1045,35 @@ fn record_cli_metrics(provider: &str, outcome: &str, started: Instant) {
 
 #[cfg(test)]
 mod tests {
-    use super::{standard_install_candidates, CliHarnessKind};
+    use super::{choose_agy_model, standard_install_candidates, CliHarnessKind};
     use std::path::PathBuf;
+
+    #[test]
+    fn antigravity_never_passes_effort_flag_which_some_models_reject() {
+        let args = CliHarnessKind::Antigravity.default_args();
+        assert!(!args.iter().any(|a| a == "--effort"), "args: {args:?}");
+    }
+
+    #[test]
+    fn stale_antigravity_model_is_replaced_by_a_listed_one() {
+        let live: Vec<String> = ["gemini-4-hydrogen-low", "gemini-4-neon-high"]
+            .map(str::to_owned)
+            .to_vec();
+        // Still listed: keep the user choice.
+        assert_eq!(
+            choose_agy_model(Some("gemini-4-neon-high"), &live).as_deref(),
+            Some("gemini-4-neon-high")
+        );
+        // No longer listed (the real regression): must not be kept.
+        assert_eq!(
+            choose_agy_model(Some("gemini-3.8-flash-low"), &live).as_deref(),
+            Some("gemini-4-hydrogen-low")
+        );
+        assert_eq!(
+            choose_agy_model(None, &live).as_deref(),
+            Some("gemini-4-hydrogen-low")
+        );
+    }
 
     #[test]
     fn antigravity_candidates_include_dot_gemini_bin_location() {
