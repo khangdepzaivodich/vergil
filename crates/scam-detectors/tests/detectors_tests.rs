@@ -476,3 +476,54 @@ fn parse_bool_env_defaults_to_true_for_network_and_cloaking_flags() {
     assert!(!default_cfg.cloaking_enabled);
     assert!(!default_cfg.html_fetch_enabled);
 }
+
+/// Domains that appear in no fixture: the detector must flag them from brand rules, not lookup.
+#[test]
+fn lookalike_flags_unseen_spoofs_across_brands_and_techniques() {
+    let must_flag = [
+        ("techcombank-secure.xyz", "TECHCOMBANK"),
+        ("shopee-vn-gift.top", "SHOPEE"),
+        ("vnpay.vn.verify-login.top", "VNPAY"),
+        ("vietcornbank.com", "VIETCOMBANK"),
+        ("tpbanl.com.vn", "TPBANK"),
+        ("m0m0.vn", "MOMO"),
+        ("bhxh-capnhat.com", "BHXH"),
+        ("paypa1.com", "PAYPAL"),
+        ("paypal-secure-login.xyz", "PAYPAL"),
+        ("facebook-login.cc", "FACEBOOK"),
+        ("apple-id-verify.top", "APPLE"),
+    ];
+    for (host, brand) in must_flag {
+        let found = scam_detectors::detect_lookalike(host);
+        assert_eq!(
+            found.as_ref().map(|m| m.brand_id),
+            Some(brand),
+            "{host} should be flagged as {brand}, got {found:?}"
+        );
+    }
+}
+
+#[test]
+fn lookalike_does_not_flag_official_or_ordinary_word_domains() {
+    let must_not_flag = [
+        "momo.vn",
+        "sub.momo.vn",
+        "vietcombank.com.vn",
+        "github.com",
+        "google.com",
+        "mail.google.com",
+        "apple.com",
+        "example.org",
+        // Ordinary words that merely contain a global brand name.
+        "applepie.com",
+        "apple-recipes.com",
+        "google-analytics.com",
+        "googleapis.com",
+        "amazonaws.com",
+        "apply.com",
+    ];
+    for host in must_not_flag {
+        let found = scam_detectors::detect_lookalike(host);
+        assert!(found.is_none(), "{host} must not be flagged, got {found:?}");
+    }
+}

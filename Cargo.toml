@@ -54,6 +54,7 @@ strsim = "0.11"
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full", "signal"] }
+tokio-stream = "0.1"
 tower = { version = "0.5", features = ["util", "timeout"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "limit", "request-id", "set-header", "timeout"] }
 tracing = "0.1"

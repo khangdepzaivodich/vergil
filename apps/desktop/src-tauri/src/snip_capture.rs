@@ -760,7 +760,7 @@ pub async fn complete_snip_capture(
     };
     let _ = app.emit("vergil://scan-started", &started_evt);
 
-    match post_image_scan(&runtime_state, &scan_req).await {
+    match post_image_scan(&app, &runtime_state, &scan_req).await {
         Ok(report) => {
             runtime_state.set_backend_connected(true);
             runtime_state.record_local_scan(&report);
@@ -834,34 +834,24 @@ pub fn format_vision_scan_error(status: Option<u16>, raw_detail: &str) -> String
 }
 
 async fn post_image_scan(
+    app: &AppHandle,
     state: &DesktopRuntimeState,
     req: &ScanRequest,
 ) -> Result<ScanReport, String> {
-    let url = format!("{}/api/v1/scans", state.backend_base_url());
-    let resp = state
-        .http()
-        .post(&url)
-        .header("X-Entry-Point", "DESKTOP_APP")
-        .header("X-Request-Id", Uuid::new_v4().to_string())
-        .json(req)
-        .send()
+    use crate::scan_client::{scan_with_progress, ScanCallError};
+    scan_with_progress(app, state, req, std::time::Duration::from_secs(60))
         .await
-        .map_err(|e| {
-            state.set_backend_connected(false);
-            format_vision_scan_error(None, &format!("Không thể kết nối máy chủ phân tích: {e}"))
-        })?;
-
-    if !resp.status().is_success() {
-        state.set_backend_connected(true);
-        let status = resp.status().as_u16();
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format_vision_scan_error(Some(status), &detail));
-    }
-
-    state.set_backend_connected(true);
-    resp.json::<ScanReport>()
-        .await
-        .map_err(|e| format!("Không thể đọc kết quả phân tích từ backend: {e}"))
+        .map_err(|err| match err {
+            ScanCallError::Transport(e) => {
+                format_vision_scan_error(None, &format!("Không thể kết nối máy chủ phân tích: {e}"))
+            }
+            ScanCallError::Http { status, detail } => {
+                format_vision_scan_error(Some(status), &detail)
+            }
+            ScanCallError::Decode(e) => {
+                format!("Không thể đọc kết quả phân tích từ backend: {e}")
+            }
+        })
 }
 
 #[cfg(test)]

@@ -367,7 +367,12 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                         },
                         client_latency_ms: Some(remote_latency_ms),
                     };
-                    let _ = call_backend_scan(&state, &remote_req).await;
+                    let _ = crate::scan_client::scan_without_progress(
+                        &state,
+                        &remote_req,
+                        Duration::from_secs(48),
+                    )
+                    .await;
                     continue;
                 }
                 crate::prefilter::LocalPrefilterOutcome::BlockBlacklisted { report } => {
@@ -516,7 +521,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 client_latency_ms: Some(triage.latency_ms),
             };
 
-            let (scan_report, scan_error) = match call_backend_scan(&state, &scan_req).await {
+            let (scan_report, scan_error) = match call_backend_scan(&app, &state, &scan_req).await {
                 Ok(report) => {
                     state.set_backend_connected(true);
                     state.record_local_scan(&report);
@@ -580,29 +585,13 @@ async fn call_backend_triage(
 }
 
 async fn call_backend_scan(
+    app: &AppHandle,
     state: &DesktopRuntimeState,
     req: &ScanRequest,
 ) -> Result<ScanReport, String> {
-    let url = format!("{}/api/v1/scans", state.backend_base_url());
-    let resp = state
-        .http()
-        .post(&url)
-        .timeout(Duration::from_secs(48))
-        .header("X-Entry-Point", "DESKTOP_APP")
-        .header("X-Request-Id", Uuid::new_v4().to_string())
-        .json(req)
-        .send()
+    crate::scan_client::scan_with_progress(app, state, req, Duration::from_secs(48))
         .await
-        .map_err(|e| format!("Scan request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("Scan HTTP {status}: {detail}"));
-    }
-    resp.json::<ScanReport>()
-        .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))
+        .map_err(|e| e.to_string())
 }
 
 fn detect_active_remote_tools(sys: &mut System) -> Vec<String> {

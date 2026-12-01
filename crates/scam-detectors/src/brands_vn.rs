@@ -5,6 +5,9 @@ pub enum BrandCategory {
     Ecommerce,
     Government,
     Messaging,
+    /// Internationally known brand with a common-word name (`apple`, `google`). Matched
+    /// conservatively in `lookalike` to avoid flagging unrelated sites.
+    Global,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +164,7 @@ pub const VN_BRANDS: &[BrandEntry] = &[
         id: "BHXH",
         display_name: "Bảo hiểm Xã hội Việt Nam",
         official_domains: &["baohiemxahoi.gov.vn"],
-        brand_tokens: &["baohiemxahoi", "vssid"],
+        brand_tokens: &["baohiemxahoi", "bhxh", "vssid"],
         category: BrandCategory::Government,
     },
     BrandEntry {
@@ -171,8 +174,83 @@ pub const VN_BRANDS: &[BrandEntry] = &[
         brand_tokens: &["zalo"],
         category: BrandCategory::Messaging,
     },
+    BrandEntry {
+        id: "PAYPAL",
+        display_name: "PayPal",
+        official_domains: &["paypal.com", "paypal.me"],
+        brand_tokens: &["paypal"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "APPLE",
+        display_name: "Apple",
+        official_domains: &["apple.com", "icloud.com"],
+        brand_tokens: &["apple", "icloud"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "GOOGLE",
+        display_name: "Google",
+        official_domains: &["google.com", "gmail.com", "google.com.vn", "youtube.com"],
+        brand_tokens: &["google", "gmail"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "MICROSOFT",
+        display_name: "Microsoft",
+        official_domains: &["microsoft.com", "live.com", "office.com", "outlook.com"],
+        brand_tokens: &["microsoft", "outlook"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "FACEBOOK",
+        display_name: "Facebook / Meta",
+        official_domains: &[
+            "facebook.com",
+            "fb.com",
+            "messenger.com",
+            "instagram.com",
+            "meta.com",
+        ],
+        brand_tokens: &["facebook", "instagram", "messenger"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "TIKTOK",
+        display_name: "TikTok",
+        official_domains: &["tiktok.com"],
+        brand_tokens: &["tiktok"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "NETFLIX",
+        display_name: "Netflix",
+        official_domains: &["netflix.com"],
+        brand_tokens: &["netflix"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "AMAZON",
+        display_name: "Amazon",
+        official_domains: &["amazon.com"],
+        brand_tokens: &["amazon"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "BINANCE",
+        display_name: "Binance",
+        official_domains: &["binance.com"],
+        brand_tokens: &["binance"],
+        category: BrandCategory::Global,
+    },
+    BrandEntry {
+        id: "TELEGRAM",
+        display_name: "Telegram",
+        official_domains: &["telegram.org", "t.me"],
+        brand_tokens: &["telegram"],
+        category: BrandCategory::Global,
+    },
 ];
-
 /// Returns the matching `BrandEntry` if `host` is an exact official domain or valid subdomain.
 #[must_use]
 pub fn is_official_domain(host: &str) -> Option<&'static BrandEntry> {

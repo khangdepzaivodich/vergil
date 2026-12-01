@@ -4,8 +4,8 @@ use agent_harness::{
 };
 use async_trait::async_trait;
 use shared_contract::{
-    AgentFinding, AgentKind, RecommendedAction, RiskLevel, ScanChannel, ScanInput, ScanRequest,
-    VerifyQuestion,
+    AgentFinding, AgentKind, AgentRunStatus, RecommendedAction, RiskLevel, ScanChannel, ScanInput,
+    ScanProgressEvent, ScanRequest, VerifyQuestion,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -136,7 +136,7 @@ async fn orchestrator_runs_specialists_in_parallel_well_under_4s_sla() -> TestRe
 }
 
 #[tokio::test]
-async fn orchestrator_degrades_gracefully_when_explainer_times_out() -> TestResult {
+async fn explainer_timeout_fails_the_scan_instead_of_returning_canned_text() {
     let specialists: Vec<Arc<dyn ScamAgent>> = vec![Arc::new(DelayedAgent {
         kind: AgentKind::Domain,
         delay: Duration::from_millis(50),
@@ -145,35 +145,19 @@ async fn orchestrator_degrades_gracefully_when_explainer_times_out() -> TestResu
         signals: vec!["LOOKALIKE_BRAND_MOMO".to_owned()],
         summary_vi: "Tên miền giả mạo MoMo.".to_owned(),
     })];
-
     let budgets = TimeBudgets {
         specialist_timeout: Duration::from_millis(250),
         explainer_timeout: Duration::from_millis(150),
         total_pipeline_budget: Duration::from_millis(600),
         min_retry_margin: Duration::from_millis(100),
     };
-
     let orchestrator = Orchestrator::new(specialists, Arc::new(SlowExplainer), budgets);
-    let report = orchestrator.analyze(&sample_url_request()).await?;
-    assert_eq!(report.risk_level, RiskLevel::Critical);
-    assert_eq!(report.recommended_action, RecommendedAction::OverlayBlock);
-    assert!(report.risk_score >= 85);
-    assert!(!report.headline_vi.is_empty());
-    assert!(!report.explanation_vi.is_empty());
-    assert!(!report.verify_questions.is_empty());
-    let explainer = report
-        .agent_findings
-        .iter()
-        .find(|f| f.agent == AgentKind::Explainer)
-        .ok_or("explainer finding should still be recorded")?;
-    assert!(explainer.timed_out);
-    assert!(explainer
-        .signals
-        .iter()
-        .any(|s| s == "EXPLAINER_DEGRADED_FALLBACK"));
-    Ok(())
+    let result = orchestrator.analyze(&sample_url_request()).await;
+    assert!(
+        matches!(result, Err(HarnessError::Timeout(_))),
+        "{result:?}"
+    );
 }
-
 struct ConfigErrorExplainer;
 
 #[async_trait]
@@ -321,4 +305,265 @@ async fn orchestrator_propagates_form_visual_error_for_image_only_chat_scan() {
         matches!(err, Err(HarnessError::Provider { .. })),
         "image-only CHAT_IMAGE scan must not mask FormVisual failure as LOW risk, got {err:?}"
     );
+}
+
+struct FailingAgent(AgentKind);
+
+#[async_trait]
+impl ScamAgent for FailingAgent {
+    fn kind(&self) -> AgentKind {
+        self.0
+    }
+
+    async fn analyze(&self, _ctx: &AgentContext<'_>) -> Result<AgentFinding, HarnessError> {
+        Err(HarnessError::Provider {
+            retryable: false,
+            message: "provider down".to_owned(),
+        })
+    }
+}
+
+fn clean_agent(kind: AgentKind) -> Arc<dyn ScamAgent> {
+    Arc::new(DelayedAgent {
+        kind,
+        delay: Duration::from_millis(5),
+        score: 0,
+        confidence: 0.9,
+        signals: Vec::new(),
+        summary_vi: "Không thấy dấu hiệu bất thường.".to_owned(),
+    })
+}
+
+fn clean_request() -> ScanRequest {
+    ScanRequest {
+        client_id: None,
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://example.org/".to_owned(),
+            page_title: None,
+            html_snippet: None,
+            extracted_text: None,
+            screenshot_base64: None,
+            active_remote_tools: Vec::new(),
+        },
+        client_latency_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn any_failed_ai_agent_fails_the_scan_with_no_partial_verdict() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        clean_agent(AgentKind::Domain),
+        Arc::new(FailingAgent(AgentKind::ContentChat)),
+    ];
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+    let result = orchestrator.analyze(&clean_request()).await;
+    assert!(
+        matches!(result, Err(HarnessError::Provider { .. })),
+        "a scan with a failed AI agent must not return a report: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn timed_out_ai_agent_fails_the_scan() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        clean_agent(AgentKind::Domain),
+        Arc::new(DelayedAgent {
+            kind: AgentKind::ContentChat,
+            delay: Duration::from_secs(5),
+            score: 0,
+            confidence: 0.9,
+            signals: Vec::new(),
+            summary_vi: String::new(),
+        }),
+    ];
+    let budgets = TimeBudgets {
+        specialist_timeout: Duration::from_millis(100),
+        explainer_timeout: Duration::from_millis(100),
+        total_pipeline_budget: Duration::from_millis(400),
+        min_retry_margin: Duration::from_millis(50),
+    };
+    let orchestrator = Orchestrator::new(specialists, Arc::new(FastExplainer), budgets);
+    let result = orchestrator.analyze(&clean_request()).await;
+    assert!(
+        matches!(result, Err(HarnessError::Timeout(_))),
+        "{result:?}"
+    );
+}
+#[tokio::test]
+async fn fully_analysed_safe_scan_skips_llm_explainer_and_stays_fast() -> TestResult {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        clean_agent(AgentKind::Domain),
+        clean_agent(AgentKind::ContentChat),
+    ];
+    // SlowExplainer would take 5s: a skipped explainer proves the fast path.
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(SlowExplainer), TimeBudgets::default());
+
+    let started = Instant::now();
+    let report = orchestrator.analyze(&clean_request()).await?;
+
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(report.risk_level, RiskLevel::Low);
+    assert_eq!(report.recommended_action, RecommendedAction::Allow);
+    let explainer = report
+        .agent_findings
+        .iter()
+        .find(|f| f.agent == AgentKind::Explainer)
+        .ok_or("explainer finding missing")?;
+    assert!(explainer
+        .signals
+        .iter()
+        .any(|s| s == "EXPLAINER_SKIPPED_LOW_RISK"));
+    assert!(!explainer.timed_out);
+    Ok(())
+}
+
+#[tokio::test]
+async fn progress_events_cover_every_stage_in_order() -> TestResult {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![Arc::new(DelayedAgent {
+        kind: AgentKind::Domain,
+        delay: Duration::from_millis(5),
+        score: 94,
+        confidence: 0.95,
+        signals: vec!["LOOKALIKE_BRAND_MOMO".to_owned()],
+        summary_vi: "Tên miền giả mạo MoMo.".to_owned(),
+    })];
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let report = orchestrator
+        .analyze_with_progress(&sample_url_request(), Some(tx))
+        .await?;
+
+    let mut events = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        events.push(ev);
+    }
+    assert!(matches!(
+        events.first(),
+        Some(ScanProgressEvent::Started { .. })
+    ));
+    let position = |pred: &dyn Fn(&ScanProgressEvent) -> bool| events.iter().position(pred);
+    let domain_done = position(&|e| {
+        matches!(
+            e,
+            ScanProgressEvent::AgentFinished {
+                agent: AgentKind::Domain,
+                status: AgentRunStatus::Ok,
+                ..
+            }
+        )
+    })
+    .ok_or("no domain finish")?;
+    let fused = position(&|e| matches!(e, ScanProgressEvent::Fused { .. })).ok_or("no Fused")?;
+    let expl_start = position(&|e| {
+        matches!(
+            e,
+            ScanProgressEvent::AgentStarted {
+                agent: AgentKind::Explainer
+            }
+        )
+    })
+    .ok_or("no explainer start")?;
+    let expl_end = position(&|e| {
+        matches!(
+            e,
+            ScanProgressEvent::AgentFinished {
+                agent: AgentKind::Explainer,
+                status: AgentRunStatus::Ok,
+                ..
+            }
+        )
+    })
+    .ok_or("no explainer finish")?;
+    assert!(domain_done < fused && fused < expl_start && expl_start < expl_end);
+    assert_eq!(report.risk_level, RiskLevel::Critical);
+    Ok(())
+}
+
+#[tokio::test]
+async fn progress_reports_the_failed_agent_before_the_scan_errors() {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        clean_agent(AgentKind::Domain),
+        Arc::new(FailingAgent(AgentKind::ContentChat)),
+    ];
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let result = orchestrator
+        .analyze_with_progress(&clean_request(), Some(tx))
+        .await;
+    assert!(result.is_err());
+
+    let mut events = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        events.push(ev);
+    }
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ScanProgressEvent::AgentFinished {
+            agent: AgentKind::ContentChat,
+            status: AgentRunStatus::Failed,
+            ..
+        }
+    )));
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            ScanProgressEvent::AgentStarted {
+                agent: AgentKind::Explainer
+            }
+        )),
+        "explainer must not run after an AI failure"
+    );
+}
+struct QuotaExhaustedAgent;
+
+#[async_trait]
+impl ScamAgent for QuotaExhaustedAgent {
+    fn kind(&self) -> AgentKind {
+        AgentKind::ContentChat
+    }
+
+    async fn analyze(&self, _ctx: &AgentContext<'_>) -> Result<AgentFinding, HarnessError> {
+        Err(HarnessError::Provider {
+            retryable: false,
+            message: "CLI exited: Individual quota reached (RESOURCE_EXHAUSTED code 429)"
+                .to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn failed_agent_explains_the_reason_without_leaking_raw_provider_output() -> TestResult {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        clean_agent(AgentKind::Domain),
+        Arc::new(QuotaExhaustedAgent),
+    ];
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = orchestrator
+        .analyze_with_progress(&clean_request(), Some(tx))
+        .await;
+
+    let mut summary = None;
+    while let Some(ev) = rx.recv().await {
+        if let ScanProgressEvent::AgentFinished {
+            agent: AgentKind::ContentChat,
+            summary_vi,
+            ..
+        } = ev
+        {
+            summary = Some(summary_vi);
+        }
+    }
+    let summary = summary.ok_or("content agent progress missing")?;
+    assert!(summary.contains("hết hạn mức"), "{summary}");
+    assert!(!summary.contains("RESOURCE_EXHAUSTED"));
+    Ok(())
 }

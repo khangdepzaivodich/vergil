@@ -564,35 +564,27 @@ pub fn get_recent_activity(
 #[tauri::command]
 pub async fn trigger_manual_scan(
     request: ScanRequest,
+    app: AppHandle,
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<ScanReport, String> {
     request
         .validate()
         .map_err(|violations| format!("Invalid scan request: {violations:?}"))?;
 
-    let url = format!("{}/api/v1/scans", state.backend_base_url);
-    let resp = state
-        .http
-        .post(&url)
-        .header("X-Entry-Point", "DESKTOP_APP")
-        .header("X-Request-Id", Uuid::new_v4().to_string())
-        .json(&request)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach backend: {e}"))?;
-
-    if !resp.status().is_success() {
-        state.set_backend_connected(false);
-        let status = resp.status().as_u16();
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("Backend returned HTTP {status}: {detail}"));
-    }
-
+    let report = crate::scan_client::scan_with_progress(
+        &app,
+        &state,
+        &request,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .map_err(|e| {
+        if matches!(e, crate::scan_client::ScanCallError::Http { .. }) {
+            state.set_backend_connected(false);
+        }
+        e.to_string()
+    })?;
     state.set_backend_connected(true);
-    let report = resp
-        .json::<ScanReport>()
-        .await
-        .map_err(|e| format!("Failed to decode ScanReport: {e}"))?;
     state.record_local_scan(&report);
     match &request.input {
         ScanInput::Chat {

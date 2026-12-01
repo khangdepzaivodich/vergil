@@ -6,15 +6,25 @@ use crate::guardrails::validate_agent_finding_bounds;
 use chrono::Utc;
 use metrics::{counter, histogram};
 use shared_contract::{
-    build_safe_preview, AgentFinding, AgentKind, RiskLevel, ScanChannel, ScanInput, ScanReport,
-    ScanRequest, VerifyQuestion, SCHEMA_VERSION,
+    build_safe_preview, AgentFinding, AgentKind, AgentRunStatus, RiskLevel, ScanProgressEvent,
+    ScanReport, ScanRequest, VerifyQuestion, SCHEMA_VERSION,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const MIN_EXPLAINER_BUDGET: Duration = Duration::from_millis(150);
+
+/// Receives live pipeline events (best effort: a dropped receiver never fails a scan).
+pub type ProgressSink = UnboundedSender<ScanProgressEvent>;
+
+fn emit(sink: Option<&ProgressSink>, event: ScanProgressEvent) {
+    if let Some(tx) = sink {
+        let _ = tx.send(event);
+    }
+}
 
 /// Supplies effective per-request pipeline time budgets so HTTP providers strictly keep
 /// the `< 4s` SLA while local CLI harnesses (`agy`, `codex`, `claude`) receive CLI-appropriate
@@ -65,6 +75,15 @@ impl Orchestrator {
     }
 
     pub async fn analyze(&self, request: &ScanRequest) -> Result<ScanReport, HarnessError> {
+        self.analyze_with_progress(request, None).await
+    }
+
+    /// Same pipeline as [`Self::analyze`], additionally reporting each stage to `progress`.
+    pub async fn analyze_with_progress(
+        &self,
+        request: &ScanRequest,
+        progress: Option<ProgressSink>,
+    ) -> Result<ScanReport, HarnessError> {
         let budgets = self
             .budget_provider
             .as_ref()
@@ -74,49 +93,120 @@ impl Orchestrator {
         let scan_id = Uuid::new_v4();
         let target_preview = build_safe_preview(&request.input);
 
-        let mut findings = self
-            .run_specialists_parallel(request, &target_preview, budgets, pipeline_deadline)
-            .await?;
+        emit(
+            progress.as_ref(),
+            ScanProgressEvent::Started {
+                channel: request.channel,
+                target_preview: target_preview.clone(),
+            },
+        );
 
         let thresholds = self.threshold_provider.thresholds_for(request.channel);
-        let fusion = self.fusion_policy.fuse(request, &findings, thresholds);
+        // Lets the user see a provisional verdict as soon as the fast deterministic agent
+        // answers, instead of waiting for slow LLM agents.
+        let preview_fusion = |partial: &[AgentFinding]| {
+            let outcome = self.fusion_policy.fuse(request, partial, thresholds);
+            (outcome.risk_score, outcome.risk_level)
+        };
 
-        let explainer_started = Instant::now();
-        let (explainer_output, explainer_degraded, explainer_timed_out) = match self
-            .run_explainer(
+        let mut findings = self
+            .run_specialists_parallel(
                 request,
                 &target_preview,
-                &fusion,
-                &findings,
                 budgets,
                 pipeline_deadline,
+                progress.as_ref(),
+                &preview_fusion,
             )
-            .await
-        {
-            Ok(output) => (output, false, false),
-            Err(err) if matches!(err, HarnessError::Config(_)) => return Err(err),
-            Err(err) => {
-                tracing::warn!(
-                    event = "explainer_degraded_fallback",
-                    reason = err.metric_reason(),
-                    error = %err,
-                    "explainer failed after specialists succeeded; returning deterministic summary"
-                );
-                let fallback_latency_ms =
-                    u32::try_from(explainer_started.elapsed().as_millis()).unwrap_or(u32::MAX);
-                let degraded = synthesize_degraded_explainer_output(
+            .await?;
+
+        let fusion = self.fusion_policy.fuse(request, &findings, thresholds);
+        emit(
+            progress.as_ref(),
+            ScanProgressEvent::Fused {
+                risk_score: fusion.risk_score,
+                risk_level: fusion.risk_level,
+            },
+        );
+
+        // Every specialist succeeded (any AI failure already returned an error). A clearly safe
+        // result needs no LLM prose, so the explainer is skipped to keep benign scans fast.
+        let skip_explainer = fusion.risk_level == RiskLevel::Low;
+
+        let explainer_output = if skip_explainer {
+            let out = summarize_low_risk_result(&target_preview, &fusion, &findings);
+            emit(
+                progress.as_ref(),
+                ScanProgressEvent::AgentFinished {
+                    agent: AgentKind::Explainer,
+                    status: AgentRunStatus::Skipped,
+                    score: fusion.risk_score,
+                    confidence: 0.8,
+                    latency_ms: 0,
+                    summary_vi: "Không phát hiện dấu hiệu rủi ro nên bỏ qua bước giải thích AI."
+                        .to_owned(),
+                },
+            );
+            out
+        } else {
+            emit(
+                progress.as_ref(),
+                ScanProgressEvent::AgentStarted {
+                    agent: AgentKind::Explainer,
+                },
+            );
+            let explainer_started = Instant::now();
+            match self
+                .run_explainer(
+                    request,
                     &target_preview,
                     &fusion,
                     &findings,
-                    fallback_latency_ms,
-                );
-                (degraded, true, matches!(err, HarnessError::Timeout(_)))
+                    budgets,
+                    pipeline_deadline,
+                )
+                .await
+            {
+                Ok(output) => {
+                    emit(
+                        progress.as_ref(),
+                        ScanProgressEvent::AgentFinished {
+                            agent: AgentKind::Explainer,
+                            status: AgentRunStatus::Ok,
+                            score: fusion.risk_score,
+                            confidence: 0.9,
+                            latency_ms: output.latency_ms,
+                            summary_vi: output.headline_vi.clone(),
+                        },
+                    );
+                    output
+                }
+                // No canned fallback text: if the AI cannot explain, the scan fails honestly.
+                Err(err) => {
+                    emit(
+                        progress.as_ref(),
+                        ScanProgressEvent::AgentFinished {
+                            agent: AgentKind::Explainer,
+                            status: if matches!(err, HarnessError::Timeout(_)) {
+                                AgentRunStatus::TimedOut
+                            } else {
+                                AgentRunStatus::Failed
+                            },
+                            score: 0,
+                            confidence: 0.0,
+                            latency_ms: u32::try_from(explainer_started.elapsed().as_millis())
+                                .unwrap_or(u32::MAX),
+                            summary_vi: failure_summary_vi(&err),
+                        },
+                    );
+                    return Err(err);
+                }
             }
         };
 
         let mut explainer_signals = fusion.applied_rules.clone();
-        if explainer_degraded {
-            explainer_signals.push("EXPLAINER_DEGRADED_FALLBACK".to_owned());
+        if skip_explainer {
+            explainer_signals.push("EXPLAINER_SKIPPED_LOW_RISK".to_owned());
         }
         if explainer_signals.is_empty() {
             explainer_signals.push("MULTI_AGENT_SYNTHESIS".to_owned());
@@ -124,13 +214,12 @@ impl Orchestrator {
         findings.push(AgentFinding {
             agent: AgentKind::Explainer,
             score: fusion.risk_score,
-            confidence: if explainer_degraded { 0.4 } else { 0.9 },
+            confidence: if skip_explainer { 0.8 } else { 0.9 },
             signals: explainer_signals,
             summary_vi: explainer_output.headline_vi.clone(),
             latency_ms: explainer_output.latency_ms,
-            timed_out: explainer_timed_out,
+            timed_out: false,
         });
-
         let total_latency_ms =
             u32::try_from(pipeline_start.elapsed().as_millis()).unwrap_or(u32::MAX);
 
@@ -175,6 +264,8 @@ impl Orchestrator {
         target_preview: &str,
         budgets: TimeBudgets,
         pipeline_deadline: Instant,
+        progress: Option<&ProgressSink>,
+        preview_fusion: &(dyn Fn(&[AgentFinding]) -> (u8, RiskLevel) + Sync),
     ) -> Result<Vec<AgentFinding>, HarnessError> {
         let mut join_set = JoinSet::new();
         let shared_request = Arc::new(request.clone());
@@ -186,9 +277,14 @@ impl Orchestrator {
             let preview_clone = Arc::clone(&shared_preview);
             let remaining = pipeline_deadline.saturating_duration_since(Instant::now());
             let budget = budgets.specialist_timeout.min(remaining);
+            let sink = progress.cloned();
 
             join_set.spawn(async move {
                 let kind = agent.kind();
+                emit(
+                    sink.as_ref(),
+                    ScanProgressEvent::AgentStarted { agent: kind },
+                );
                 let started = Instant::now();
                 let ctx = AgentContext {
                     request: &req_clone,
@@ -200,7 +296,7 @@ impl Orchestrator {
                 let elapsed = started.elapsed();
                 let latency_ms = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
 
-                match result {
+                let outcome = match result {
                     Ok(Ok(mut finding)) => {
                         finding.agent = kind;
                         finding.latency_ms = latency_ms;
@@ -231,16 +327,16 @@ impl Orchestrator {
                         record_agent_metrics(kind, "timeout", elapsed);
                         SpecialistOutcome::Timeout { kind, latency_ms }
                     }
-                }
+                };
+                emit(sink.as_ref(), outcome.progress_event());
+                outcome
             });
         }
 
         let mut findings = Vec::with_capacity(self.specialists.len());
-        let mut config_error: Option<HarnessError> = None;
-        let mut required_visual_error: Option<HarnessError> = None;
-        let mut first_error: Option<HarnessError> = None;
-        let mut ok_count: usize = 0;
-        let require_visual_success = is_image_only_chat_scan(request);
+        // Any AI agent that errors or times out fails the whole scan. A partial verdict built
+        // from the agents that happened to answer would be a silent fallback.
+        let mut failure: Option<HarnessError> = None;
 
         while let Some(joined) = join_set.join_next().await {
             let Ok(outcome) = joined else {
@@ -248,8 +344,17 @@ impl Orchestrator {
             };
             match outcome {
                 SpecialistOutcome::Ok(finding) => {
-                    ok_count += 1;
                     findings.push(finding);
+                    if progress.is_some() && failure.is_none() {
+                        let (risk_score, risk_level) = preview_fusion(&findings);
+                        emit(
+                            progress,
+                            ScanProgressEvent::Fused {
+                                risk_score,
+                                risk_level,
+                            },
+                        );
+                    }
                 }
                 SpecialistOutcome::Timeout { kind, latency_ms } => {
                     tracing::warn!(
@@ -258,25 +363,9 @@ impl Orchestrator {
                         latency_ms,
                         "specialist agent exceeded timeout budget"
                     );
-                    let timeout_ms = u64::from(latency_ms);
-                    if require_visual_success
-                        && kind == AgentKind::FormVisual
-                        && required_visual_error.is_none()
-                    {
-                        required_visual_error = Some(HarnessError::Timeout(timeout_ms));
+                    if failure.is_none() {
+                        failure = Some(HarnessError::Timeout(u64::from(latency_ms)));
                     }
-                    if first_error.is_none() {
-                        first_error = Some(HarnessError::Timeout(timeout_ms));
-                    }
-                    findings.push(AgentFinding {
-                        agent: kind,
-                        score: 0,
-                        confidence: 0.0,
-                        signals: Vec::new(),
-                        summary_vi: "Quá thời gian phản hồi.".to_owned(),
-                        latency_ms,
-                        timed_out: true,
-                    });
                 }
                 SpecialistOutcome::Err {
                     kind,
@@ -290,42 +379,20 @@ impl Orchestrator {
                         latency_ms,
                         "specialist agent returned error"
                     );
-                    if matches!(err, HarnessError::Config(_)) && config_error.is_none() {
-                        config_error = Some(err);
-                    } else if require_visual_success
-                        && kind == AgentKind::FormVisual
-                        && required_visual_error.is_none()
-                    {
-                        required_visual_error = Some(err);
-                    } else if first_error.is_none() {
-                        first_error = Some(err);
+                    // A configuration error is the most actionable, so it wins.
+                    let replace = failure.is_none()
+                        || (matches!(err, HarnessError::Config(_))
+                            && !matches!(failure, Some(HarnessError::Config(_))));
+                    if replace {
+                        failure = Some(err);
                     }
-                    findings.push(AgentFinding {
-                        agent: kind,
-                        score: 0,
-                        confidence: 0.0,
-                        signals: Vec::new(),
-                        summary_vi: "Agent gặp lỗi trong quá trình xử lý.".to_owned(),
-                        latency_ms,
-                        timed_out: false,
-                    });
                 }
             }
         }
 
-        if let Some(cfg_err) = config_error {
-            return Err(cfg_err);
+        if let Some(err) = failure {
+            return Err(err);
         }
-        if let Some(visual_err) = required_visual_error {
-            return Err(visual_err);
-        }
-        if !self.specialists.is_empty() && ok_count == 0 {
-            return Err(first_error.unwrap_or_else(|| HarnessError::Provider {
-                retryable: true,
-                message: "all specialist agents failed".to_owned(),
-            }));
-        }
-
         findings.sort_by_key(|f| agent_order(f.agent));
         Ok(findings)
     }
@@ -400,12 +467,78 @@ enum SpecialistOutcome {
     },
 }
 
-fn synthesize_degraded_explainer_output(
+/// Short, user-facing reason an agent could not run. Never includes raw provider output.
+fn failure_summary_vi(err: &HarnessError) -> String {
+    match err {
+        HarnessError::Timeout(_) => "Quá thời gian phản hồi.".to_owned(),
+        HarnessError::RateLimited | HarnessError::CircuitOpen => {
+            "Nhà cung cấp AI đang quá tải, tạm thời chưa dùng được.".to_owned()
+        }
+        HarnessError::Provider { message, .. } => {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("quota")
+                || lower.contains("resource_exhausted")
+                || lower.contains("429")
+                || lower.contains("rate limit")
+            {
+                "Tài khoản AI đã hết hạn mức sử dụng.".to_owned()
+            } else if lower.contains("login")
+                || lower.contains("unauthorized")
+                || lower.contains("401")
+                || lower.contains("api key")
+            {
+                "Tài khoản AI chưa đăng nhập hoặc khóa không hợp lệ.".to_owned()
+            } else {
+                "Nhà cung cấp AI gặp lỗi, chưa phân tích được.".to_owned()
+            }
+        }
+        _ => "Agent gặp lỗi trong quá trình xử lý.".to_owned(),
+    }
+}
+
+impl SpecialistOutcome {
+    fn progress_event(&self) -> ScanProgressEvent {
+        match self {
+            Self::Ok(finding) => ScanProgressEvent::AgentFinished {
+                agent: finding.agent,
+                status: AgentRunStatus::Ok,
+                score: finding.score,
+                confidence: finding.confidence,
+                latency_ms: finding.latency_ms,
+                summary_vi: finding.summary_vi.clone(),
+            },
+            Self::Timeout { kind, latency_ms } => ScanProgressEvent::AgentFinished {
+                agent: *kind,
+                status: AgentRunStatus::TimedOut,
+                score: 0,
+                confidence: 0.0,
+                latency_ms: *latency_ms,
+                summary_vi: "Quá thời gian phản hồi.".to_owned(),
+            },
+            Self::Err {
+                kind,
+                latency_ms,
+                err,
+            } => ScanProgressEvent::AgentFinished {
+                agent: *kind,
+                status: AgentRunStatus::Failed,
+                score: 0,
+                confidence: 0.0,
+                latency_ms: *latency_ms,
+                summary_vi: failure_summary_vi(err),
+            },
+        }
+    }
+}
+
+/// Plain summary for a fully analysed LOW-risk scan, built from the specialists' own findings.
+/// Only used when every AI agent answered; it is never a substitute for a failed AI call.
+fn summarize_low_risk_result(
     target_preview: &str,
     fusion: &FusionOutcome,
     findings: &[AgentFinding],
-    latency_ms: u32,
 ) -> ExplainerOutput {
+    let latency_ms = 0;
     let prefix = match fusion.risk_level {
         RiskLevel::Critical => "Cảnh báo nguy hiểm cao",
         RiskLevel::High => "Cảnh báo rủi ro cao",
@@ -457,21 +590,6 @@ fn synthesize_degraded_explainer_output(
         shareable_summary_vi,
         latency_ms,
     }
-}
-
-fn is_image_only_chat_scan(request: &ScanRequest) -> bool {
-    request.channel == ScanChannel::ChatImage
-        && matches!(
-            &request.input,
-            ScanInput::Chat {
-                text,
-                extracted_urls,
-                image_base64: Some(img),
-                ..
-            } if text.as_deref().is_none_or(|t| t.trim().is_empty())
-                && extracted_urls.is_empty()
-                && !img.trim().is_empty()
-        )
 }
 
 fn is_valid_explainer_output(out: &ExplainerOutput, risk_level: RiskLevel) -> bool {

@@ -279,13 +279,7 @@ export function MonitorView({ client, desktopClient, onOpenProviders }: Props) {
           <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
             {desktopClient ? (
               status.isEnabled ? (
-                <>
-                  <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
-                  </span>
-                  <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
-                </>
+                <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
               ) : (
                 <ShieldOff className="h-5 w-5 text-zinc-400" aria-hidden="true" />
               )
