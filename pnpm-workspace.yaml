@@ -4,3 +4,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+
+# GHSA-ghv9-86vm-4v8m: cross-spawn <7.1.0 allows command injection on Windows batch files.
+overrides:
+  cross-spawn: ^7.1.0
