@@ -1,4 +1,4 @@
-use crate::brands_vn::{is_official_domain, BrandEntry, VN_BRANDS};
+use crate::brands_vn::{is_official_domain, BrandCategory, BrandEntry, VN_BRANDS};
 use strsim::levenshtein;
 
 const RISKY_TLDS: &[&str] = &[
@@ -24,6 +24,13 @@ const PHISHING_KEYWORDS_VN: &[&str] = &[
     "khuyenmai",
     "cong-an",
     "congan",
+    "signin",
+    "secure",
+    "account",
+    "support",
+    "recover",
+    "unlock",
+    "suspended",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,11 +110,24 @@ pub fn detect_lookalike(raw_host: &str) -> Option<LookalikeMatch> {
     let registrable_label = extract_registrable_label(&labels);
     let subdomain_labels = &labels[..labels.len().saturating_sub(2)];
 
-    for brand in VN_BRANDS {
-        // 1. Subdomain spoofing: e.g., momo.vn.evil.top or vietcombank-login.attacker.xyz
-        if subdomain_labels
+    let tld_label = labels.last().copied().unwrap_or("");
+    let compact_host = confusable_host.replace(['.', '-'], "");
+    let corroborated = RISKY_TLDS.contains(&tld_label)
+        || PHISHING_KEYWORDS_VN
             .iter()
-            .any(|sub| matches_brand_token(sub, brand))
+            .any(|kw| compact_host.contains(&kw.replace('-', "")));
+
+    for brand in VN_BRANDS {
+        // Common-word global brands (apple, google) only match by name when something else looks
+        // phishy; otherwise `apple-recipes.com` or `google-analytics.com` would be flagged.
+        let global = brand.category == BrandCategory::Global;
+        let name_match_allowed = !global || corroborated;
+
+        // 1. Subdomain spoofing: e.g., momo.vn.evil.top or vietcombank-login.attacker.xyz
+        if name_match_allowed
+            && subdomain_labels
+                .iter()
+                .any(|sub| matches_brand_token(sub, brand))
         {
             return Some(build_match(
                 brand,
@@ -121,7 +141,7 @@ pub fn detect_lookalike(raw_host: &str) -> Option<LookalikeMatch> {
         }
 
         // 2. Registrable label contains brand token with hyphen/suffix or wrong TLD (e.g., momo-vn.com, vcb-xacnhan.com)
-        if matches_brand_token(registrable_label, brand) {
+        if name_match_allowed && matches_brand_token(registrable_label, brand) {
             return Some(build_match(
                 brand,
                 format!("LOOKALIKE_BRAND_{}", brand.id),
@@ -136,7 +156,8 @@ pub fn detect_lookalike(raw_host: &str) -> Option<LookalikeMatch> {
         // 3. Typosquatting via Levenshtein edit distance <= 2 on labels >= 4 chars
         let compact_label = registrable_label.replace('-', "");
         for &token in brand.brand_tokens {
-            if token.len() < 4 || compact_label.len() < 4 {
+            let min_token_len = if global { 6 } else { 4 };
+            if token.len() < min_token_len || compact_label.len() < 4 {
                 continue;
             }
             let dist = levenshtein(&compact_label, token);
@@ -188,7 +209,10 @@ fn matches_brand_token(label: &str, brand: &BrandEntry) -> bool {
             }
             continue;
         }
-        if label == token || parts.contains(&token) || label.contains(token) {
+        if label == token || parts.contains(&token) {
+            return true;
+        }
+        if brand.category != BrandCategory::Global && label.contains(token) {
             return true;
         }
     }
