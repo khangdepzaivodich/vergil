@@ -1,5 +1,5 @@
 use crate::error::HarnessError;
-use shared_contract::AgentKind;
+use shared_contract::{AgentKind, ApiFormatDto};
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
@@ -45,13 +45,14 @@ impl ProviderKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct OpenAiCompatConfig {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
     pub vision_model: Option<String>,
     pub use_json_schema_format: bool,
+    pub api_format: ApiFormatDto,
 }
 
 impl fmt::Debug for OpenAiCompatConfig {
@@ -62,6 +63,7 @@ impl fmt::Debug for OpenAiCompatConfig {
             .field("model", &self.model)
             .field("vision_model", &self.vision_model)
             .field("use_json_schema_format", &self.use_json_schema_format)
+            .field("api_format", &self.api_format)
             .finish()
     }
 }
@@ -138,10 +140,10 @@ pub struct TimeBudgets {
 impl Default for TimeBudgets {
     fn default() -> Self {
         Self {
-            specialist_timeout: Duration::from_millis(2200),
-            explainer_timeout: Duration::from_millis(1200),
-            total_pipeline_budget: Duration::from_millis(3600),
-            min_retry_margin: Duration::from_millis(800),
+            specialist_timeout: Duration::from_millis(6_000),
+            explainer_timeout: Duration::from_millis(6_000),
+            total_pipeline_budget: Duration::from_millis(12_000),
+            min_retry_margin: Duration::from_millis(1_200),
         }
     }
 }
@@ -276,6 +278,7 @@ impl Default for HarnessConfig {
                 model: String::new(),
                 vision_model: None,
                 use_json_schema_format: false,
+                api_format: ApiFormatDto::Auto,
             },
             cli_harness: CliHarnessConfig::default(),
             laya_triage: LayaTriageConfig::default(),
@@ -363,11 +366,11 @@ impl HarnessConfig {
             Duration::from_millis(parse_env_u64("LAYA_TIMEOUT_MS", default_laya_timeout_ms)?);
 
         cfg.budgets.specialist_timeout =
-            Duration::from_millis(parse_env_u64("HARNESS_SPECIALIST_TIMEOUT_MS", 2200)?);
+            Duration::from_millis(parse_env_u64("HARNESS_SPECIALIST_TIMEOUT_MS", 6000)?);
         cfg.budgets.explainer_timeout =
-            Duration::from_millis(parse_env_u64("HARNESS_EXPLAINER_TIMEOUT_MS", 1200)?);
+            Duration::from_millis(parse_env_u64("HARNESS_EXPLAINER_TIMEOUT_MS", 6000)?);
         cfg.budgets.total_pipeline_budget =
-            Duration::from_millis(parse_env_u64("HARNESS_TOTAL_BUDGET_MS", 3600)?);
+            Duration::from_millis(parse_env_u64("HARNESS_TOTAL_BUDGET_MS", 12000)?);
         cfg.cli_budgets.specialist_timeout =
             Duration::from_millis(parse_env_u64("HARNESS_CLI_SPECIALIST_TIMEOUT_MS", 20_000)?);
         cfg.cli_budgets.explainer_timeout =
@@ -397,9 +400,9 @@ impl HarnessConfig {
                 "time budgets must be greater than zero".to_owned(),
             ));
         }
-        if self.budgets.total_pipeline_budget > Duration::from_millis(4000) {
+        if self.budgets.total_pipeline_budget > Duration::from_millis(30_000) {
             return Err(HarnessError::Config(
-                "total_pipeline_budget must not exceed 4000ms SLA".to_owned(),
+                "total_pipeline_budget must not exceed 30000ms".to_owned(),
             ));
         }
         if self.cli_budgets.total_pipeline_budget.is_zero()

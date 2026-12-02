@@ -9,6 +9,9 @@ import {
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
+  LearningOverviewResponseSchema,
+  LearningProposalViewSchema,
+  LearningSkillDetailSchema,
   ProviderSettingsResponseSchema,
   SCHEMA_VERSION,
   ScanProgressEventSchema,
@@ -65,6 +68,21 @@ describe("Golden JSON fixture parity (Rust <-> TypeScript)", () => {
     );
     expect(providers.defaultProvider).toBe("OPENAI_COMPATIBLE");
     expect(providers.cliHarnesses).toHaveLength(3);
+
+    const learningOverview = LearningOverviewResponseSchema.parse(
+      loadFixture("learning_overview.json"),
+    );
+    expect(learningOverview.settings.approvalMode).toBe("STAGED_APPROVAL");
+
+    const learningProposal = LearningProposalViewSchema.parse(
+      loadFixture("learning_proposal.json"),
+    );
+    expect(learningProposal.securityReport.passed).toBe(true);
+
+    const learningSkill = LearningSkillDetailSchema.parse(
+      loadFixture("learning_skill.json"),
+    );
+    expect(learningSkill.summary.skillId).toBe("vn-fake-authority-vneid-apk");
   });
 
   it("rejects disallowed URL schemes, embedded credentials, and empty chat input", () => {

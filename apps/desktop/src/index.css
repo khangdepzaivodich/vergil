@@ -1,0 +1,425 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-alpha: 1;
+  --bg-app: rgba(243, 243, 243, var(--bg-alpha));
+  --bg-sidebar: rgba(238, 238, 238, var(--bg-alpha));
+  --bg-subtle: #eaeaea;
+  --border-hairline: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.12);
+  --text-primary: #1c1c1c;
+  --text-secondary: #5c5c5c;
+  --text-muted: #767676;
+  --slider-track-bg: #e0e0e0;
+}
+
+@layer base {
+  html {
+    font-size: 18px;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family:
+      "Segoe UI Variable",
+      "Segoe UI",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Inter",
+      system-ui,
+      sans-serif;
+    background-color: transparent;
+    color: var(--text-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-app-surface {
+  background-color: var(--bg-app);
+}
+
+.bg-\[\#f7f8fa\] {
+  background-color: var(--bg-sidebar);
+}
+
+.bg-white {
+  background-color: rgba(255, 255, 255, var(--bg-alpha));
+}
+
+/* Light mode card border & crisp styling */
+.border-zinc-200,
+.border-zinc-200\/80 {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.text-zinc-900 {
+  color: #1a1a1a;
+}
+
+.text-zinc-700 {
+  color: #333333;
+}
+
+.text-zinc-600 {
+  color: #555555;
+}
+
+.text-zinc-500 {
+  color: #707070;
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg-app: rgba(32, 32, 32, var(--bg-alpha));
+  --bg-sidebar: rgba(32, 32, 32, var(--bg-alpha));
+  --bg-subtle: #2b2b2b;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #ffffff;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --slider-track-bg: #404040;
+}
+
+html.dark .bg-white {
+  background-color: rgba(43, 43, 43, var(--bg-alpha));
+}
+
+html.dark .bg-\[\#f7f8fa\] {
+  background-color: var(--bg-sidebar);
+}
+
+html.dark .bg-zinc-50 {
+  background-color: #323232;
+}
+
+html.dark .border-zinc-200,
+html.dark .border-zinc-200\/80,
+html.dark .divide-zinc-200 > :not(:last-child) {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark .text-zinc-900,
+html.dark .text-zinc-800,
+html.dark .text-zinc-700 {
+  color: #ffffff;
+}
+
+html.dark .text-zinc-600 {
+  color: #b4b4bd;
+}
+
+html.dark .text-zinc-500,
+html.dark .text-zinc-400 {
+  color: #a1a1aa;
+}
+
+/* Accent overrides strictly scoped to switches and active elements */
+.win-toggle[aria-checked="true"],
+.nav-indicator {
+  background-color: var(--win-accent, AccentColor);
+}
+
+html.dark .bg-zinc-900.text-white,
+html.dark .bg-zinc-900 .text-white {
+  color: var(--win-accent-text, AccentColorText);
+}
+
+html.dark .bg-zinc-900 > span.bg-white {
+  background-color: var(--win-accent-text, AccentColorText);
+}
+
+html.dark .bg-zinc-100,
+html.dark [class*="bg-zinc-100/"] {
+  background-color: #1f1f23;
+}
+
+html.dark .bg-zinc-200,
+html.dark [class*="bg-zinc-200/"] {
+  background-color: #27272a;
+}
+
+html.dark .bg-zinc-300 {
+  background-color: #3f3f46;
+}
+
+html.dark .border-zinc-300 {
+  border-color: #3f3f46;
+}
+
+html.dark main .hover\:bg-zinc-50:hover,
+html.dark main .hover\:bg-zinc-100:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+input,
+textarea {
+  caret-color: var(--win-accent, #18181b);
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--win-accent, #18181b);
+  outline-offset: 2px;
+}
+
+/* Native-feeling unobtrusive scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(0, 0, 0, 0.16);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(0, 0, 0, 0.28);
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.3);
+}
+
+.btn-accent,
+html.dark .btn-accent {
+  background-color: var(--win-accent, AccentColor);
+  color: var(--win-accent-text, AccentColorText);
+}
+
+.btn-accent:hover:not(:disabled),
+html.dark .btn-accent:hover:not(:disabled) {
+  background-color: var(--win-accent, AccentColor) !important;
+  filter: brightness(0.92);
+}
+
+.accent-zinc-900,
+html.dark .accent-zinc-900 {
+  accent-color: var(--win-accent, AccentColor);
+}
+
+.nav-item-idle {
+  color: #52525b;
+}
+
+.nav-item-idle:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+  color: #18181b;
+}
+
+.nav-item-active {
+  background-color: rgba(0, 0, 0, 0.07);
+  color: #18181b;
+}
+
+.nav-indicator {
+  background-color: var(--win-accent, AccentColor);
+}
+
+html.dark .nav-item-idle {
+  color: #a1a1aa;
+}
+
+html.dark .nav-item-idle:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #f4f4f5;
+}
+
+html.dark .nav-item-active {
+  background-color: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+html.dark .nav-indicator {
+  background-color: var(--win-accent, AccentColor);
+}
+
+.nav-item-text-active {
+  color: #18181b;
+}
+
+html.dark .nav-item-text-active {
+  color: #ffffff;
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-fade-in {
+  animation: pageFadeIn 180ms ease-out;
+}
+
+/* Windows 11 style slider */
+.win-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+.win-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--win-accent, #7c3aed);
+  border: 4px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 100ms ease;
+}
+
+.win-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+.win-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 0 0 4px var(--win-accent, #7c3aed);
+}
+
+html.dark .win-slider::-webkit-slider-thumb {
+  background: var(--win-accent, #a855f7);
+  border: 4px solid #242424;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-in,
+  .dropdown-menu {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Toggle Switch matching Windows 11 */
+.win-toggle {
+  background-color: #d4d4d8;
+}
+
+html.dark .win-toggle {
+  background-color: #383838;
+}
+
+.win-toggle[aria-checked="true"] {
+  background-color: var(--win-accent, AccentColor) !important;
+}
+
+.win-toggle[aria-checked="true"] span {
+  background-color: var(--win-accent-text, #ffffff) !important;
+}
+
+/* Card border radius slightly squarer (Windows 11 subtle 4-6px) */
+main .rounded-lg,
+aside .rounded-lg {
+  border-radius: 4px;
+}
+
+/* Dropdown styles matching Windows 11 flyout */
+.dropdown-trigger {
+  background-color: rgba(0, 0, 0, 0.04);
+  color: #18181b;
+  border: none;
+}
+
+.dropdown-trigger:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+@keyframes winDropdownFlyout {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.dropdown-menu {
+  background-color: #f7f8fa;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  transform-origin: top center;
+  animation: winDropdownFlyout 140ms cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+.dropdown-item {
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.dropdown-item-idle:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+.dropdown-item-active {
+  background-color: rgba(0, 0, 0, 0.1);
+}
+
+html.dark .dropdown-trigger {
+  background-color: #383838;
+  color: #ffffff;
+  border: none;
+}
+
+html.dark .dropdown-trigger:hover {
+  background-color: #404040;
+}
+
+html.dark .dropdown-menu {
+  background-color: #242424;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+html.dark .dropdown-item-idle {
+  color: #ffffff;
+}
+
+html.dark .dropdown-item-idle:hover {
+  background-color: #333333;
+  color: #ffffff;
+}
+
+html.dark .dropdown-item-active {
+  background-color: #383838;
+  color: #ffffff;
+}

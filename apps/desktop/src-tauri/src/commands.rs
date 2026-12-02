@@ -1,10 +1,11 @@
 use crate::local_store::LocalStore;
+use base64::Engine;
 use shared_contract::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, FeedbackRequest,
     FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus, ScanChannel,
     ScanHistoryQuery, ScanInput, ScanReport, ScanRequest,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use uuid::Uuid;
 
 const MAX_ACTIVITY_HISTORY: usize = 50;
 const MAX_PENDING_ALERTS: usize = 20;
+const MAX_SCANNED_MANUAL_FILES: usize = 256;
 const CONTINUE_ANYWAY_TTL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone)]
@@ -22,6 +24,7 @@ pub struct PendingAlert {
     pub target_hwnd: Option<isize>,
     pub host: Option<String>,
     pub file_path: Option<PathBuf>,
+    pub highlight_targets: Vec<crate::uia_elements::HighlightTargetRect>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -32,6 +35,10 @@ pub struct PendingAlertQueueInfo {
     pub can_trash_file: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
+    #[serde(default)]
+    pub highlight_targets: Vec<crate::uia_elements::HighlightTargetRect>,
+    #[serde(default)]
+    pub pinned_to_browser: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,6 +64,7 @@ pub struct DesktopRuntimeState {
     recent_activity: Mutex<VecDeque<BrowserActivityEvent>>,
     temp_allowed_hosts: Mutex<HashMap<String, Instant>>,
     blocked_hosts: Mutex<HashMap<String, ScanReport>>,
+    scanned_manual_files: Mutex<HashSet<PathBuf>>,
     pending_alerts: Mutex<VecDeque<PendingAlert>>,
     pending_scan_error: Mutex<Option<ScanErrorEvent>>,
     local_store: Option<Arc<LocalStore>>,
@@ -82,6 +90,11 @@ impl DesktopRuntimeState {
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_owned())
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                option_env!("VERGIL_DEFAULT_BACKEND_URL")
+                    .map(|s| s.trim().trim_end_matches('/').to_owned())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned());
 
         let http = reqwest::Client::builder()
@@ -108,6 +121,7 @@ impl DesktopRuntimeState {
             recent_activity: Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_HISTORY)),
             temp_allowed_hosts: Mutex::new(HashMap::new()),
             blocked_hosts: Mutex::new(saved_blocked),
+            scanned_manual_files: Mutex::new(HashSet::new()),
             pending_alerts: Mutex::new(VecDeque::new()),
             pending_scan_error: Mutex::new(None),
             local_store,
@@ -218,6 +232,8 @@ impl DesktopRuntimeState {
             pending_count,
             can_trash_file,
             file_name,
+            highlight_targets: front.highlight_targets.clone(),
+            pinned_to_browser: front.target_hwnd.is_some_and(|h| h != 0),
         }
     }
 
@@ -279,6 +295,22 @@ impl DesktopRuntimeState {
         guard
             .front()
             .map(|front| Self::build_queue_info(front, guard.len()))
+    }
+
+    #[must_use]
+    pub fn current_pending_alert_hwnd(&self) -> Option<isize> {
+        let Ok(guard) = self.pending_alerts.lock() else {
+            return None;
+        };
+        guard.front().and_then(|front| front.target_hwnd)
+    }
+
+    #[must_use]
+    pub fn current_pending_alert_host(&self) -> Option<String> {
+        let Ok(guard) = self.pending_alerts.lock() else {
+            return None;
+        };
+        guard.front().and_then(|front| front.host.clone())
     }
 
     pub fn set_pending_scan_error(&self, err: Option<ScanErrorEvent>) {
@@ -483,6 +515,67 @@ impl DesktopRuntimeState {
             next_alert,
         ))
     }
+
+    pub fn remember_manual_scanned_file(&self, path: &Path) {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(mut guard) = self.scanned_manual_files.lock() {
+            if guard.len() >= MAX_SCANNED_MANUAL_FILES {
+                guard.clear();
+            }
+            guard.insert(canonical);
+        }
+    }
+
+    pub fn trash_manual_scanned_file_with<F>(
+        &self,
+        path_str: &str,
+        confirmed: bool,
+        trash_fn: F,
+    ) -> Result<TrashFileResult, String>
+    where
+        F: FnOnce(&Path) -> Result<(), String>,
+    {
+        if !confirmed {
+            return Err(
+                "Cần xác nhận của người dùng trước khi chuyển tệp vào Thùng rác.".to_owned(),
+            );
+        }
+        let raw_path = Path::new(path_str.trim());
+        if !raw_path.is_file() {
+            return Err("Tệp không còn tồn tại trên đĩa.".to_owned());
+        }
+        let canonical = std::fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
+
+        {
+            let guard = self
+                .scanned_manual_files
+                .lock()
+                .map_err(|_| "Desktop state lock poisoned".to_owned())?;
+            if !guard.contains(&canonical) {
+                return Err(
+                    "Chỉ được phép chuyển vào Thùng rác các tệp đã được kiểm tra trong phiên này."
+                        .to_owned(),
+                );
+            }
+        }
+
+        trash_fn(&canonical)?;
+
+        if let Ok(mut guard) = self.scanned_manual_files.lock() {
+            guard.remove(&canonical);
+        }
+
+        let file_name = canonical
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_owned();
+        Ok(TrashFileResult {
+            moved: true,
+            file_name,
+            remaining_alerts: 0,
+        })
+    }
 }
 
 #[tauri::command]
@@ -603,6 +696,111 @@ pub async fn trigger_manual_scan(
 }
 
 #[tauri::command]
+pub async fn scan_local_file_path(
+    path: String,
+    note: Option<String>,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<crate::file_guard::ManualFileScanResult, String> {
+    crate::file_guard::inspect_and_scan_manual_file(&state, Path::new(&path), note.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn scan_manual_image_bytes(
+    image_base64: String,
+    file_name: Option<String>,
+    note: Option<String>,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<ScanReport, String> {
+    let trimmed = image_base64.trim();
+    let pure_b64 = if let Some((_prefix, payload)) = trimmed.split_once(";base64,") {
+        payload.trim()
+    } else {
+        trimmed
+    };
+    if pure_b64.is_empty() {
+        return Err("Dữ liệu ảnh trống.".to_owned());
+    }
+
+    let raw_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pure_b64)
+        .map_err(|e| format!("Dữ liệu ảnh Base64 không hợp lệ: {e}"))?;
+    if raw_bytes.len() > 20 * 1024 * 1024 {
+        return Err("Ảnh vượt quá giới hạn 20 MB.".to_owned());
+    }
+
+    let started = Instant::now();
+    let (qr, encoded) = tokio::task::spawn_blocking(move || {
+        let qr = crate::qr_decoder::decode_qr_from_image_bytes(&raw_bytes);
+        let encoded = crate::qr_decoder::encode_image_bytes_for_vision(&raw_bytes, 1600);
+        (qr, encoded)
+    })
+    .await
+    .map_err(|e| format!("Lỗi xử lý ảnh: {e}"))?;
+    let (b64, _data_url) = encoded?;
+
+    if let Some(local_block) = crate::qr_decoder::check_qr_urls_local_blacklist(
+        &qr.extracted_urls,
+        state.local_store().map(Arc::as_ref),
+    ) {
+        state.record_local_scan(&local_block);
+        state.record_local_scan_image(local_block.scan_id, &b64);
+        return Ok(local_block);
+    }
+
+    let file_hint = file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| format!("Tệp ảnh: {name}"));
+    let context_note = match (
+        file_hint.as_deref(),
+        note.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(f), Some(n)) => Some(format!("{f} · {n}")),
+        (Some(f), None) => Some(f.to_owned()),
+        (None, Some(n)) => Some(n.to_owned()),
+        (None, None) => None,
+    };
+    let text = crate::file_guard::combine_optional_notes(
+        context_note.as_deref(),
+        qr.summary_text.as_deref(),
+    );
+
+    let client_latency_ms = u32::try_from(started.elapsed().as_millis()).ok();
+    let req = ScanRequest {
+        client_id: Some(state.client_id()),
+        channel: ScanChannel::ChatImage,
+        input: ScanInput::Chat {
+            text,
+            extracted_urls: qr.extracted_urls,
+            image_base64: Some(b64.clone()),
+            source_app: Some("ManualDropzone".to_owned()),
+        },
+        client_latency_ms,
+    };
+    req.validate()
+        .map_err(|v| format!("Yêu cầu kiểm tra ảnh không hợp lệ: {v:?}"))?;
+
+    let report = crate::scan_client::scan_without_progress(&state, &req, Duration::from_secs(60))
+        .await
+        .map_err(|e| e.to_string())?;
+    state.record_local_scan(&report);
+    state.record_local_scan_image(report.scan_id, &b64);
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn trash_local_file(
+    path: String,
+    confirmed: bool,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<TrashFileResult, String> {
+    state.trash_manual_scanned_file_with(&path, confirmed, |target_path| {
+        trash::delete(target_path).map_err(|e| format!("Không thể chuyển tệp vào Thùng rác: {e}"))
+    })
+}
+
+#[tauri::command]
 pub fn get_pending_alert(
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<Option<ScanReport>, String> {
@@ -654,6 +852,11 @@ pub fn resolve_alert(
 ) -> Result<(), String> {
     let (target_hwnd, next_alert) = state.resolve_alert_state(&scan_id, action);
     if let Some(next) = next_alert {
+        crate::window_manager::sync_overlay_bounds(
+            &app,
+            state.current_pending_alert_hwnd(),
+            state.current_pending_alert_host(),
+        );
         let _ = app.emit("vergil://alert-queue-updated", &next);
         let _ = app.emit("vergil://alert-updated", &next.report);
     } else {
@@ -680,6 +883,11 @@ pub fn move_alert_file_to_trash(
                 .map_err(|e| format!("Không thể chuyển tệp vào Thùng rác: {e}"))
         })?;
     if let Some(next) = next_alert {
+        crate::window_manager::sync_overlay_bounds(
+            &app,
+            state.current_pending_alert_hwnd(),
+            state.current_pending_alert_host(),
+        );
         let _ = app.emit("vergil://alert-queue-updated", &next);
         let _ = app.emit("vergil://alert-updated", &next.report);
     } else {
@@ -739,6 +947,15 @@ pub async fn list_local_history(
             }
             Err("Failed to decode history".to_owned())
         }
+        Ok(resp) if resp.status().as_u16() == 503 => {
+            state.set_backend_connected(true);
+            if let Some(store) = state.local_store() {
+                if let Ok(local_page) = store.list_scans(&query) {
+                    return Ok(local_page);
+                }
+            }
+            Err("Lịch sử quét được lưu cục bộ trên máy.".to_owned())
+        }
         Ok(resp) => {
             state.set_backend_connected(false);
             if let Some(store) = state.local_store() {
@@ -762,10 +979,13 @@ pub async fn list_local_history(
 
 #[tauri::command]
 pub async fn submit_feedback(
-    request: FeedbackRequest,
+    mut request: FeedbackRequest,
     idempotency_key: String,
     state: State<'_, Arc<DesktopRuntimeState>>,
 ) -> Result<FeedbackResponse, String> {
+    if request.client_id.is_none() {
+        request.client_id = Some(state.client_id());
+    }
     request
         .validate()
         .map_err(|violations| format!("Invalid feedback request: {violations:?}"))?;
@@ -783,10 +1003,15 @@ pub async fn submit_feedback(
         .json(&request)
         .send()
         .await
-        .map_err(|e| format!("Failed to submit feedback: {e}"))?;
+        .map_err(|e| format!("Không gửi được phản hồi: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Backend returned HTTP {}", resp.status().as_u16()));
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        let parsed_msg = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_owned));
+        return Err(parsed_msg.unwrap_or_else(|| format!("Máy chủ phản hồi lỗi HTTP {status}.")));
     }
 
     resp.json::<FeedbackResponse>()
@@ -846,8 +1071,8 @@ mod tests {
             explanation_vi: "Tên miền giả mạo thương hiệu ví điện tử.".to_owned(),
             reasons_vi: vec!["Giả mạo tên miền momo.vn".to_owned()],
             verify_questions: Vec::new(),
-            shareable_summary_vi: "Cảnh báo momo-vn.com".to_owned(),
             agent_findings: Vec::new(),
+            applied_skills: Vec::new(),
             total_latency_ms: 120,
         }
     }
@@ -909,6 +1134,7 @@ mod tests {
             target_hwnd: Some(4242),
             host: Some("MoMo-VN.com".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         }));
 
         let (hwnd, next) =
@@ -935,6 +1161,7 @@ mod tests {
             target_hwnd: Some(4242),
             host: Some("momo-vn.com".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         }));
 
         let (hwnd, next) =
@@ -957,6 +1184,7 @@ mod tests {
             target_hwnd: Some(777),
             host: Some("example.org".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         }));
 
         let (hwnd, next) =
@@ -974,7 +1202,7 @@ mod tests {
         let state = test_state();
         let err_evt = ScanErrorEvent {
             channel: ScanChannel::ChatImage,
-            target_preview: "[Ảnh chụp đoạn chat]".to_owned(),
+            target_preview: "[Ảnh chụp màn hình]".to_owned(),
             message: "Vision LLM chưa được cấu hình.".to_owned(),
         };
         state.set_pending_scan_error(Some(err_evt.clone()));
@@ -986,6 +1214,7 @@ mod tests {
             target_hwnd: None,
             host: None,
             file_path: None,
+            highlight_targets: Vec::new(),
         }));
         assert!(state.pending_scan_error().is_none());
         assert!(state.pending_alert_report().is_some());
@@ -1005,6 +1234,7 @@ mod tests {
             target_hwnd: Some(9001),
             host: Some("www.momo.vn".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         }));
 
         let (hwnd, _) =
@@ -1025,6 +1255,7 @@ mod tests {
             target_hwnd: None,
             host: Some("first.xyz".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         });
         assert!(was_empty1);
         assert_eq!(info1.pending_count, 1);
@@ -1035,6 +1266,7 @@ mod tests {
             target_hwnd: None,
             host: Some("second.xyz".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         });
         assert!(!was_empty2);
         assert_eq!(info2.pending_count, 2);
@@ -1068,6 +1300,7 @@ mod tests {
             target_hwnd: None,
             host: None,
             file_path: Some(file_path.clone()),
+            highlight_targets: Vec::new(),
         });
         assert!(info.can_trash_file);
         assert_eq!(info.file_name.as_deref(), Some("HoaDon.pdf.exe"));
@@ -1082,6 +1315,7 @@ mod tests {
             target_hwnd: None,
             host: Some("scam.xyz".to_owned()),
             file_path: None,
+            highlight_targets: Vec::new(),
         });
         assert!(state
             .trash_pending_alert_file_with(&non_file_id.to_string(), true, |_| Ok(()))
@@ -1101,6 +1335,40 @@ mod tests {
         assert_eq!(trashed.as_deref(), Some(file_path.as_path()));
         assert!(!file_path.exists());
         assert_eq!(next.map(|n| n.report.scan_id), Some(non_file_id));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn trash_manual_scanned_file_enforces_confirmation_and_scanned_allowlist() {
+        let state = test_state();
+        let temp_dir =
+            std::env::temp_dir().join(format!("vergil_manual_trash_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).expect("temp dir should exist");
+        let unscanned = temp_dir.join("unscanned.txt");
+        let scanned = temp_dir.join("HoaDon.pdf.exe");
+        std::fs::write(&unscanned, b"hello").expect("write unscanned");
+        std::fs::write(&scanned, b"MZ-test").expect("write scanned");
+
+        let scanned_str = scanned.to_string_lossy().into_owned();
+        let unscanned_str = unscanned.to_string_lossy().into_owned();
+
+        assert!(state
+            .trash_manual_scanned_file_with(&scanned_str, false, |_| Ok(()))
+            .is_err());
+        assert!(state
+            .trash_manual_scanned_file_with(&unscanned_str, true, |_| Ok(()))
+            .is_err());
+
+        state.remember_manual_scanned_file(&scanned);
+        let res = state
+            .trash_manual_scanned_file_with(&scanned_str, true, |p| {
+                std::fs::remove_file(p).map_err(|e| e.to_string())
+            })
+            .expect("remembered scanned path should succeed");
+        assert!(res.moved);
+        assert_eq!(res.file_name, "HoaDon.pdf.exe");
+        assert!(!scanned.exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -196,7 +196,7 @@ Mã HTTP và mã lỗi chuẩn:
 - **`ScanRequest`:** `{ clientId?, channel, input, clientLatencyMs? }`.
 - **`AgentFinding`:** `{ agent, score (0..=100), confidence (f64, 0.0..=1.0), signals[], summaryVi, latencyMs, timedOut }`.
 - **`VerifyQuestion`:** `{ questionVi, safeAnswerHintVi }`.
-- **`ScanReport`:** `{ schemaVersion, scanId, createdAt, channel, targetPreview, riskLevel, riskScore, recommendedAction, headlineVi, explanationVi, reasonsVi[], verifyQuestions[], shareableSummaryVi, agentFindings[], totalLatencyMs }`.
+- **`ScanReport`:** `{ schemaVersion, scanId, createdAt, channel, targetPreview, riskLevel, riskScore, recommendedAction, headlineVi, explanationVi, reasonsVi[], verifyQuestions[], agentFindings[], totalLatencyMs }`.
 - **`FeedbackRequest` / `FeedbackResponse`:** `{ scanId, verdict: TRUE_POSITIVE | FALSE_POSITIVE, note?, clientId? }`.
 - **`ThreatEntry`:** `{ id, listKind: BLACKLIST | WHITELIST, indicatorType: DOMAIN | URL | FILE_HASH | PHONE_OR_ACCOUNT, indicatorValue, reasonVi?, confidence, updatedAt, isActive }`.
 - **Validation & Security Helpers tại biên:**

@@ -94,6 +94,7 @@ impl Default for ServerConfig {
                 "http://localhost:5173".to_owned(),
                 "http://127.0.0.1:5173".to_owned(),
                 "http://tauri.localhost".to_owned(),
+                "https://tauri.localhost".to_owned(),
                 "tauri://localhost".to_owned(),
             ],
             rate_limit_requests_per_minute: 60,

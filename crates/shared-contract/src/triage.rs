@@ -12,7 +12,7 @@ pub const MAX_CHAT_TRIAGE_TEXT_LEN: usize = 2_000;
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TriageSource {
     LocalGate,
-    CommunityList,
+    ThreatList,
     LayaSystemOne,
 }
 
@@ -21,10 +21,10 @@ pub enum TriageSource {
 pub enum TriageDecision {
     SkipInternal,
     SkipOfficialWhitelist,
-    SkipCommunityWhitelist,
+    SkipThreatWhitelist,
     SkipLayaBenign,
     ScanLookalike,
-    ScanCommunityBlacklist,
+    ScanThreatBlacklist,
     ScanLayaSuspicious,
     ScanUntrustedUnknown,
 }

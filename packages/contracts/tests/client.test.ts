@@ -297,6 +297,23 @@ describe("TauriVergilClient & createVergilClient", () => {
       if (cmd === "get_local_scan_image") {
         return "data:image/png;base64,iVBORw0KGgo=";
       }
+      if (cmd === "scan_local_file_path") {
+        return {
+          report,
+          previewImageDataUrl: null,
+          filePath: "C:\\Users\\demo\\Downloads\\HoaDon.pdf.exe",
+        };
+      }
+      if (cmd === "scan_manual_image_bytes") {
+        return report;
+      }
+      if (cmd === "trash_local_file") {
+        return {
+          moved: true,
+          fileName: "HoaDon.pdf.exe",
+          remainingAlerts: 0,
+        };
+      }
       return undefined;
     });
 
@@ -414,6 +431,25 @@ describe("TauriVergilClient & createVergilClient", () => {
     expect(
       await desktopClient.getLocalScanImage("22222222-2222-4222-8222-222222222222"),
     ).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(
+      (
+        await desktopClient.scanLocalFilePath(
+          "C:\\Users\\demo\\Downloads\\HoaDon.pdf.exe",
+          "test note",
+        )
+      ).report.riskLevel,
+    ).toBe("CRITICAL");
+    expect(
+      (await desktopClient.scanManualImage("iVBORw0KGgo=", "bill.png")).riskScore,
+    ).toBe(94);
+    expect(
+      (
+        await desktopClient.trashLocalFile(
+          "C:\\Users\\demo\\Downloads\\HoaDon.pdf.exe",
+          true,
+        )
+      ).moved,
+    ).toBe(true);
     await desktopClient.resolveAlert("22222222-2222-4222-8222-222222222222", "CLOSE_AND_BLOCK");
 
     const scanRes = await desktopClient.createScan({
@@ -476,5 +512,154 @@ describe("TauriVergilClient & createVergilClient", () => {
 
     const res = await client.testLayaConnection();
     expect(res.ok).toBe(true);
+  });
+
+  it("supports all self-learning HTTP and Tauri fallback endpoints", async () => {
+    const overview = loadFixture("learning_overview.json");
+    const proposal = loadFixture("learning_proposal.json") as {
+      proposalId: string;
+    };
+    const skillDetail = loadFixture("learning_skill.json") as {
+      summary: unknown;
+      revisions: Array<{ revisionId: string }>;
+    };
+    const memoryView = {
+      kind: "GLOBAL_MEMORY",
+      contentMd: "# Memory",
+      charCount: 8,
+      charLimit: 2400,
+      version: 1,
+      updatedAt: "2026-12-01T10:00:00Z",
+      revisions: [],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const target =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const method = init?.method ?? "GET";
+      if (target.endsWith("/learning/overview")) {
+        return new Response(JSON.stringify(overview), { status: 200 });
+      }
+      if (target.endsWith("/learning/settings")) {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            approvalMode: "STAGED_APPROVAL",
+            nudgeIntervalScans: 5,
+            maxDistillCallsPerHour: 30,
+            injectEpisodicPrecedent: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/learning/skills")) {
+        return new Response(JSON.stringify([skillDetail.summary]), { status: 200 });
+      }
+      if (target.includes("/learning/skills/") && method === "DELETE") {
+        return new Response(
+          JSON.stringify({ deleted: true, skillId: "vn-fake-authority-vneid-apk" }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/learning/skills/")) {
+        return new Response(JSON.stringify(skillDetail), { status: 200 });
+      }
+      if (target.endsWith("/learning/memory")) {
+        return new Response(
+          JSON.stringify({
+            globalMemory: memoryView,
+            userProfile: { ...memoryView, kind: "USER_PROFILE", charLimit: 1400 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/learning/memory/")) {
+        return new Response(JSON.stringify(memoryView), { status: 200 });
+      }
+      if (target.includes("/learning/proposals/")) {
+        return new Response(JSON.stringify(proposal), { status: 200 });
+      }
+      if (target.includes("/learning/proposals")) {
+        return new Response(JSON.stringify([proposal]), { status: 200 });
+      }
+      if (target.includes("/learning/revisions/")) {
+        return new Response(
+          JSON.stringify({
+            revisionId: skillDetail.revisions[0]?.revisionId,
+            targetKind: "SKILL",
+            targetKey: "vn-fake-authority-vneid-apk",
+            restoredVersion: 2,
+            messageVi: "Đã khôi phục",
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/learning/teach")) {
+        return new Response(
+          JSON.stringify({ proposals: [proposal], summaryVi: "Đã chưng cất" }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/learning/review")) {
+        return new Response(
+          JSON.stringify({
+            reviewedEpisodes: 1,
+            createdProposals: 1,
+            proposals: [proposal],
+            messageVi: "OK",
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/learning/timeline")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ query: "evn", hits: [] }), { status: 200 });
+    });
+
+    const desktopClient = new TauriVergilClient(vi.fn() as never, {
+      baseUrl: "http://127.0.0.1:8080",
+      fetchImpl: fetchMock,
+    });
+
+    expect((await desktopClient.getLearningOverview()).activeSkills).toBe(5);
+    expect((await desktopClient.updateLearningSettings({ enabled: true })).enabled).toBe(true);
+    expect(await desktopClient.listLearningSkills()).toHaveLength(1);
+    expect((await desktopClient.getLearningSkill("vn-fake-authority-vneid-apk")).bodyMd).toBeTruthy();
+    expect(
+      (await desktopClient.updateLearningSkill("vn-fake-authority-vneid-apk", { status: "ACTIVE" }))
+        .bodyMd,
+    ).toBeTruthy();
+    expect((await desktopClient.deleteLearningSkill("vn-fake-authority-vneid-apk")).deleted).toBe(
+      true,
+    );
+    expect((await desktopClient.getLearningMemories()).globalMemory.kind).toBe("GLOBAL_MEMORY");
+    expect(
+      (await desktopClient.updateLearningMemory("GLOBAL_MEMORY", { contentMd: "# Memory" })).version,
+    ).toBe(1);
+    expect(await desktopClient.listLearningProposals("PENDING_REVIEW")).toHaveLength(1);
+    expect((await desktopClient.approveLearningProposal(proposal.proposalId)).proposalId).toBe(
+      proposal.proposalId,
+    );
+    expect((await desktopClient.rejectLearningProposal(proposal.proposalId)).proposalId).toBe(
+      proposal.proposalId,
+    );
+    expect(
+      (
+        await desktopClient.rollbackLearningRevision(
+          skillDetail.revisions[0]?.revisionId ?? proposal.proposalId,
+        )
+      ).restoredVersion,
+    ).toBe(2);
+    expect(
+      (await desktopClient.teachVergil({ title: "EVN", lesson: "Fake EVN APK" })).proposals,
+    ).toHaveLength(1);
+    expect((await desktopClient.triggerLearningReview()).reviewedEpisodes).toBe(1);
+    expect(await desktopClient.listLearningTimeline(10)).toEqual([]);
+    expect((await desktopClient.searchLearningEpisodes("evn", 10)).hits).toEqual([]);
   });
 });

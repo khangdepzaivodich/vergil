@@ -1,10 +1,11 @@
 use serde::{de::DeserializeOwned, Serialize};
 use shared_contract::{
     build_safe_preview, is_private_or_reserved_ip, mask_api_key_hint, redact_sensitive_text,
-    redact_url_for_preview, validate_public_http_url, ApiError, DesktopIpcState, FeedbackRequest,
-    FeedbackResponse, HealthResponse, PaginatedResult, PaginationQuery, ProviderSettingsResponse,
-    ScanChannel, ScanInput, ScanProgressEvent, ScanReport, ScanRequest, ThreatEntry,
-    SCHEMA_VERSION,
+    redact_url_for_preview, validate_public_http_url, validate_skill_slug, ApiError,
+    DesktopIpcState, FeedbackRequest, FeedbackResponse, HealthResponse, LearningOverviewResponse,
+    LearningProposalView, LearningSkillDetail, PaginatedResult, PaginationQuery,
+    ProviderSettingsResponse, ScanChannel, ScanInput, ScanProgressEvent, ScanReport, ScanRequest,
+    ThreatEntry, SCHEMA_VERSION,
 };
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -59,6 +60,12 @@ fn golden_fixtures_roundtrip_without_drift() -> TestResult {
     let _health: HealthResponse = assert_roundtrip("health_response.json")?;
     let _ipc: DesktopIpcState = assert_roundtrip("desktop_ipc_state.json")?;
     let _providers: ProviderSettingsResponse = assert_roundtrip("provider_settings.json")?;
+    let _learning_overview: LearningOverviewResponse = assert_roundtrip("learning_overview.json")?;
+    let _learning_proposal: LearningProposalView = assert_roundtrip("learning_proposal.json")?;
+    let _learning_skill: LearningSkillDetail = assert_roundtrip("learning_skill.json")?;
+    assert!(validate_skill_slug("vn-fake-authority-vneid-apk"));
+    assert!(!validate_skill_slug("../evil"));
+    assert!(!validate_skill_slug("UpperCase"));
     assert_eq!(
         mask_api_key_hint("sk-proj-12345678904f9a").as_deref(),
         Some("sk-...4f9a")

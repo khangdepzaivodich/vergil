@@ -26,6 +26,12 @@ const MIN_SNIP_PX: u32 = 8;
 const PREVIEW_JPEG_QUALITY: u8 = 75;
 const SNIP_INTRO_WIDTH: f64 = 248.0;
 const SNIP_INTRO_HEIGHT: f64 = 76.0;
+const VIEWPORT_MIN_CROP_W: u32 = 120;
+const VIEWPORT_MIN_CROP_H: u32 = 80;
+const VIEWPORT_MAX_WIDTH: u32 = 768;
+const VIEWPORT_MAX_HEIGHT: u32 = 540;
+const VIEWPORT_JPEG_QUALITY: u8 = 64;
+const MAX_VIEWPORT_BASE64_LEN: usize = 350_000;
 
 static ESCAPE_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -35,6 +41,7 @@ pub struct SnipScreenBuffer {
     pub rgba: Vec<u8>,
     pub scale_factor: f64,
     pub source_app: Option<String>,
+    pub context_url: Option<String>,
     pub logical_x: f64,
     pub logical_y: f64,
 }
@@ -199,6 +206,174 @@ fn encode_dynamic_to_base64(mut dyn_img: DynamicImage) -> Result<String, String>
     }
 
     Err("Captured image exceeds maximum allowed payload size".to_owned())
+}
+
+#[must_use]
+pub fn compute_monitor_local_crop(
+    viewport: crate::window_manager::OverlayBounds,
+    monitor_x: i32,
+    monitor_y: i32,
+    img_w: u32,
+    img_h: u32,
+) -> Option<PhysicalCropRect> {
+    if img_w < VIEWPORT_MIN_CROP_W || img_h < VIEWPORT_MIN_CROP_H {
+        return None;
+    }
+
+    let mon_left = i64::from(monitor_x);
+    let mon_top = i64::from(monitor_y);
+    let mon_right = mon_left.saturating_add(i64::from(img_w));
+    let mon_bottom = mon_top.saturating_add(i64::from(img_h));
+
+    let vp_left = i64::from(viewport.x);
+    let vp_top = i64::from(viewport.y);
+    let vp_right = vp_left.saturating_add(i64::from(viewport.width));
+    let vp_bottom = vp_top.saturating_add(i64::from(viewport.height));
+
+    let inter_left = mon_left.max(vp_left);
+    let inter_top = mon_top.max(vp_top);
+    let inter_right = mon_right.min(vp_right);
+    let inter_bottom = mon_bottom.min(vp_bottom);
+
+    if inter_right <= inter_left || inter_bottom <= inter_top {
+        return None;
+    }
+
+    let width = u32::try_from(inter_right - inter_left).ok()?;
+    let height = u32::try_from(inter_bottom - inter_top).ok()?;
+    if width < VIEWPORT_MIN_CROP_W || height < VIEWPORT_MIN_CROP_H {
+        return None;
+    }
+
+    let x = u32::try_from(inter_left - mon_left).ok()?;
+    let y = u32::try_from(inter_top - mon_top).ok()?;
+    if x.saturating_add(width) > img_w || y.saturating_add(height) > img_h {
+        return None;
+    }
+
+    Some(PhysicalCropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+pub fn encode_viewport_jpeg_base64(
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    crop: PhysicalCropRect,
+) -> Result<String, String> {
+    if crop.width < VIEWPORT_MIN_CROP_W
+        || crop.height < VIEWPORT_MIN_CROP_H
+        || crop.x.saturating_add(crop.width) > img_w
+        || crop.y.saturating_add(crop.height) > img_h
+    {
+        return Err("Viewport crop rectangle exceeds captured monitor bounds".to_owned());
+    }
+
+    let img = RgbaImage::from_raw(img_w, img_h, rgba.to_vec())
+        .ok_or_else(|| "Invalid RGBA buffer dimensions".to_owned())?;
+    let cropped =
+        image::imageops::crop_imm(&img, crop.x, crop.y, crop.width, crop.height).to_image();
+    let mut dyn_img = DynamicImage::ImageRgba8(cropped);
+
+    if dyn_img.width() > VIEWPORT_MAX_WIDTH || dyn_img.height() > VIEWPORT_MAX_HEIGHT {
+        dyn_img = dyn_img.resize(
+            VIEWPORT_MAX_WIDTH,
+            VIEWPORT_MAX_HEIGHT,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+
+    for &(quality, max_w, max_h) in &[
+        (
+            VIEWPORT_JPEG_QUALITY,
+            VIEWPORT_MAX_WIDTH,
+            VIEWPORT_MAX_HEIGHT,
+        ),
+        (55u8, 640u32, 480u32),
+    ] {
+        if dyn_img.width() > max_w || dyn_img.height() > max_h {
+            dyn_img = dyn_img.resize(max_w, max_h, image::imageops::FilterType::Triangle);
+        }
+        let rgb = dyn_img.to_rgb8();
+        let mut jpeg_bytes = Vec::with_capacity((rgb.width() as usize * rgb.height() as usize) / 6);
+        let encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, quality);
+        rgb.write_with_encoder(encoder)
+            .map_err(|e| format!("Failed encoding viewport JPEG: {e}"))?;
+        let b64 = BASE64_STANDARD.encode(&jpeg_bytes);
+        if b64.len() <= MAX_VIEWPORT_BASE64_LEN {
+            return Ok(b64);
+        }
+    }
+
+    Err("Captured viewport JPEG exceeds payload cap".to_owned())
+}
+
+fn viewport_hosts_match(current_host: &str, expected_host: &str) -> bool {
+    let cur = current_host
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let exp = expected_host
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if cur.is_empty() || exp.is_empty() {
+        return false;
+    }
+    cur == exp || cur.ends_with(&format!(".{exp}")) || exp.ends_with(&format!(".{cur}"))
+}
+
+/// Selectively captures the browser's webpage viewport (`Document` bounds) as a compact
+/// JPEG base64 string when the browser is visible, foregrounded, and still on `expected_host`.
+#[must_use]
+pub fn capture_browser_viewport_jpeg(hwnd_val: isize, expected_host: &str) -> Option<String> {
+    if hwnd_val == 0 || !crate::window_manager::is_window_foreground_and_visible(hwnd_val) {
+        return None;
+    }
+
+    let current_host = crate::browser_watcher::extract_host_for_hwnd(hwnd_val)?;
+    if !viewport_hosts_match(&current_host, expected_host)
+        || crate::prefilter::is_vn_finance_or_gov_host(&current_host)
+    {
+        return None;
+    }
+
+    let viewport = crate::window_manager::resolve_browser_viewport_bounds(hwnd_val)?;
+    let monitors = xcap::Monitor::all().ok()?;
+    let best_monitor = monitors.into_iter().max_by_key(|m| {
+        compute_monitor_local_crop(viewport, m.x(), m.y(), m.width(), m.height())
+            .map_or(0u64, |r| u64::from(r.width) * u64::from(r.height))
+    })?;
+
+    // Verify monitor actually overlaps the viewport before calling BitBlt capture.
+    compute_monitor_local_crop(
+        viewport,
+        best_monitor.x(),
+        best_monitor.y(),
+        best_monitor.width(),
+        best_monitor.height(),
+    )?;
+
+    if !crate::window_manager::is_window_foreground_and_visible(hwnd_val) {
+        return None;
+    }
+
+    let mon_x = best_monitor.x();
+    let mon_y = best_monitor.y();
+    let captured = best_monitor.capture_image().ok()?;
+
+    if !crate::window_manager::is_window_foreground_and_visible(hwnd_val) {
+        return None;
+    }
+
+    let img_w = captured.width();
+    let img_h = captured.height();
+    let crop = compute_monitor_local_crop(viewport, mon_x, mon_y, img_w, img_h)?;
+    encode_viewport_jpeg_base64(&captured.into_raw(), img_w, img_h, crop).ok()
 }
 
 const SHORTCUT_CONFIG_FILE: &str = "snip-shortcut.txt";
@@ -369,6 +544,82 @@ pub fn set_snip_shortcut(
     Ok(normalized)
 }
 
+#[must_use]
+pub fn select_monitor_index_for_point(
+    monitors: &[(i32, i32, u32, u32, bool)],
+    point: Option<(i32, i32)>,
+) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some((px, py)) = point {
+        let pxi = i64::from(px);
+        let pyi = i64::from(py);
+        if let Some(idx) = monitors.iter().position(|&(mx, my, mw, mh, _)| {
+            let x1 = i64::from(mx);
+            let y1 = i64::from(my);
+            let x2 = x1 + i64::from(mw);
+            let y2 = y1 + i64::from(mh);
+            pxi >= x1 && pxi < x2 && pyi >= y1 && pyi < y2
+        }) {
+            return Some(idx);
+        }
+    }
+    monitors.iter().position(|m| m.4).or(Some(0))
+}
+
+fn resolve_snip_target_point() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct WinPoint {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(lp_point: *mut WinPoint) -> i32;
+        }
+        let mut pt = WinPoint { x: 0, y: 0 };
+        // SAFETY: `pt` is a stack-allocated Win32 POINT out-parameter.
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            return Some((pt.x, pt.y));
+        }
+    }
+
+    let active = x_win::get_active_window().ok()?;
+    if active.id != 0 && active.position.width > 0 && active.position.height > 0 {
+        let cx = active.position.x.saturating_add(active.position.width / 2);
+        let cy = active.position.y.saturating_add(active.position.height / 2);
+        return Some((cx, cy));
+    }
+    None
+}
+
+fn resolve_snip_context() -> (Option<String>, Option<String>) {
+    if let Some(chat) = crate::clipboard_watcher::current_foreground_chat_app() {
+        return (Some(chat), None);
+    }
+    if let Some(tab) = crate::browser_watcher::capture_foreground_browser() {
+        return (Some(tab.browser_name), Some(tab.url));
+    }
+    if let Ok(active) = x_win::get_active_window() {
+        if active.id != 0 {
+            let exec_lower = active.info.exec_name.to_ascii_lowercase();
+            let name_lower = active.info.name.to_ascii_lowercase();
+            if !exec_lower.contains("vergil") && !name_lower.contains("vergil") {
+                let name = active.info.name.trim();
+                let exec = active.info.exec_name.trim();
+                let chosen = if !name.is_empty() { name } else { exec };
+                if !chosen.is_empty() {
+                    return (Some(chosen.to_owned()), None);
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
 pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
     if is_snip_window_open(app) {
         if let Some(snip_state) = app.try_state::<Arc<SnipState>>() {
@@ -384,12 +635,17 @@ pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    let source_app = crate::clipboard_watcher::current_foreground_chat_app();
+    let (source_app, context_url) = resolve_snip_context();
+    let target_point = resolve_snip_target_point();
     let monitors = xcap::Monitor::all().map_err(|e| format!("Failed listing monitors: {e}"))?;
-    let monitor = monitors
+    let monitor_rects: Vec<(i32, i32, u32, u32, bool)> = monitors
         .iter()
-        .find(|m| m.is_primary())
-        .or_else(|| monitors.first())
+        .map(|m| (m.x(), m.y(), m.width(), m.height(), m.is_primary()))
+        .collect();
+    let monitor_idx = select_monitor_index_for_point(&monitor_rects, target_point)
+        .ok_or_else(|| "No active monitor found for screen snip".to_owned())?;
+    let monitor = monitors
+        .get(monitor_idx)
         .ok_or_else(|| "No active monitor found for screen snip".to_owned())?;
 
     let captured = monitor
@@ -429,6 +685,7 @@ pub fn start_snip_session(app: &AppHandle) -> Result<(), String> {
         rgba,
         scale_factor,
         source_app,
+        context_url,
         logical_x,
         logical_y,
     });
@@ -678,7 +935,7 @@ pub async fn complete_snip_capture(
     close_snip_window(&app);
     let buffer = snip_state.take_buffer().ok_or_else(|| {
         let msg = "Không có ảnh màn hình đang chờ cắt".to_owned();
-        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp màn hình]", &msg);
         msg
     })?;
 
@@ -693,7 +950,7 @@ pub async fn complete_snip_capture(
     )
     .ok_or_else(|| {
         let msg = "Vùng chọn quá nhỏ hoặc không hợp lệ".to_owned();
-        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp màn hình]", &msg);
         msg
     })?;
 
@@ -713,12 +970,12 @@ pub async fn complete_snip_capture(
     {
         Ok(Ok(res)) => res,
         Ok(Err(err)) => {
-            emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &err);
+            emit_snip_error(&app, &runtime_state, "[Ảnh chụp màn hình]", &err);
             return Err(err);
         }
         Err(err) => {
             let msg = format!("Không thể xử lý ảnh chụp: {err}");
-            emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+            emit_snip_error(&app, &runtime_state, "[Ảnh chụp màn hình]", &msg);
             return Err(msg);
         }
     };
@@ -735,12 +992,21 @@ pub async fn complete_snip_capture(
         return Ok(report);
     }
 
+    let mut merged_urls = qr.extracted_urls;
+    if let Some(ctx_url) = buffer.context_url {
+        if !merged_urls.iter().any(|u| u == &ctx_url)
+            && merged_urls.len() < shared_contract::MAX_EXTRACTED_URLS
+        {
+            merged_urls.push(ctx_url);
+        }
+    }
+
     let scan_req = ScanRequest {
         client_id: Some(runtime_state.client_id()),
         channel: ScanChannel::ChatImage,
         input: ScanInput::Chat {
             text: qr.summary_text,
-            extracted_urls: qr.extracted_urls,
+            extracted_urls: merged_urls,
             image_base64: Some(b64),
             source_app: buffer.source_app,
         },
@@ -749,7 +1015,7 @@ pub async fn complete_snip_capture(
 
     if let Err(violations) = scan_req.validate() {
         let msg = format!("Dữ liệu ảnh chụp không hợp lệ: {violations:?}");
-        emit_snip_error(&app, &runtime_state, "[Ảnh chụp đoạn chat]", &msg);
+        emit_snip_error(&app, &runtime_state, "[Ảnh chụp màn hình]", &msg);
         return Err(msg);
     }
 
@@ -820,6 +1086,9 @@ pub fn format_vision_scan_error(status: Option<u16>, raw_detail: &str) -> String
         || lower.contains("api key")
     {
         return "Vision LLM chưa được cấu hình. Vui lòng mở Kết nối AI để thiết lập API key và Vision Model.".to_owned();
+    }
+    if lower.contains("content_filtered") || lower.contains("guardrail_intervened") {
+        return "Bộ lọc an toàn AI từ chối phân tích ảnh chụp này.".to_owned();
     }
     if extracted.is_empty() {
         return match status {
@@ -966,5 +1235,143 @@ mod tests {
         let other_msg = format_vision_scan_error(Some(502), "upstream gateway error");
         assert!(other_msg.contains("HTTP 502"));
         assert!(other_msg.contains("upstream gateway error"));
+
+        let filtered_json = r#"{"error":{"code":"SERVICE_UNAVAILABLE","message":"AI provider failed: bedrock content_filtered (stopReason=content_filtered)"}}"#;
+        let filtered_msg = format_vision_scan_error(Some(503), filtered_json);
+        assert_eq!(
+            filtered_msg,
+            "Bộ lọc an toàn AI từ chối phân tích ảnh chụp này."
+        );
+    }
+
+    #[test]
+    fn computes_monitor_local_crop_across_primary_and_negative_secondary_monitors() {
+        use super::compute_monitor_local_crop;
+        use crate::window_manager::OverlayBounds;
+
+        // Primary monitor at (0, 0), 1920x1080
+        let vp = OverlayBounds {
+            x: 100,
+            y: 120,
+            width: 1200,
+            height: 800,
+        };
+        assert_eq!(
+            compute_monitor_local_crop(vp, 0, 0, 1920, 1080),
+            Some(PhysicalCropRect {
+                x: 100,
+                y: 120,
+                width: 1200,
+                height: 800
+            })
+        );
+
+        // Secondary monitor to the left at (-1920, 0)
+        let left_vp = OverlayBounds {
+            x: -1800,
+            y: 90,
+            width: 1100,
+            height: 750,
+        };
+        assert_eq!(
+            compute_monitor_local_crop(left_vp, -1920, 0, 1920, 1080),
+            Some(PhysicalCropRect {
+                x: 120,
+                y: 90,
+                width: 1100,
+                height: 750
+            })
+        );
+
+        // Partially overhanging monitor boundary clamps cleanly
+        let clamp_vp = OverlayBounds {
+            x: 1500,
+            y: 700,
+            width: 800,
+            height: 600,
+        };
+        assert_eq!(
+            compute_monitor_local_crop(clamp_vp, 0, 0, 1920, 1080),
+            Some(PhysicalCropRect {
+                x: 1500,
+                y: 700,
+                width: 420,
+                height: 380
+            })
+        );
+
+        // Too small intersection (< 120x80) rejected
+        let tiny_overlap = OverlayBounds {
+            x: 1850,
+            y: 100,
+            width: 500,
+            height: 500,
+        };
+        assert_eq!(
+            compute_monitor_local_crop(tiny_overlap, 0, 0, 1920, 1080),
+            None
+        );
+    }
+
+    #[test]
+    fn encodes_viewport_jpeg_resized_and_compact_for_vision_llm() {
+        use super::{
+            encode_viewport_jpeg_base64, MAX_VIEWPORT_BASE64_LEN, VIEWPORT_MAX_HEIGHT,
+            VIEWPORT_MAX_WIDTH,
+        };
+
+        let img_w = 1440u32;
+        let img_h = 960u32;
+        let rgba = vec![96u8; (img_w * img_h * 4) as usize];
+        let crop = PhysicalCropRect {
+            x: 40,
+            y: 60,
+            width: 1280,
+            height: 900,
+        };
+
+        let b64 = encode_viewport_jpeg_base64(&rgba, img_w, img_h, crop)
+            .expect("viewport JPEG should encode cleanly");
+        assert!(b64.starts_with("/9j/"));
+        assert!(b64.len() <= MAX_VIEWPORT_BASE64_LEN);
+
+        let decoded = BASE64_STANDARD
+            .decode(&b64)
+            .expect("viewport JPEG must decode as valid base64");
+        let loaded =
+            image::load_from_memory(&decoded).expect("decoded viewport bytes must be valid JPEG");
+        assert!(loaded.width() <= VIEWPORT_MAX_WIDTH);
+        assert!(loaded.height() <= VIEWPORT_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn selects_monitor_containing_cursor_across_primary_and_negative_secondary() {
+        use super::select_monitor_index_for_point;
+
+        let monitors = [
+            (-1920, 0, 1920, 1080, false),
+            (0, 0, 2560, 1440, true),
+            (2560, 0, 1920, 1080, false),
+        ];
+
+        assert_eq!(
+            select_monitor_index_for_point(&monitors, Some((-500, 400))),
+            Some(0)
+        );
+        assert_eq!(
+            select_monitor_index_for_point(&monitors, Some((100, 100))),
+            Some(1)
+        );
+        assert_eq!(
+            select_monitor_index_for_point(&monitors, Some((3000, 200))),
+            Some(2)
+        );
+        // Out-of-bounds or missing point falls back to primary monitor.
+        assert_eq!(
+            select_monitor_index_for_point(&monitors, Some((9999, 9999))),
+            Some(1)
+        );
+        assert_eq!(select_monitor_index_for_point(&monitors, None), Some(1));
+        assert_eq!(select_monitor_index_for_point(&[], Some((0, 0))), None);
     }
 }

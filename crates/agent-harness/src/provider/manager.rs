@@ -4,6 +4,7 @@ use crate::orchestrator::BudgetProvider;
 use crate::provider::cli_harness::{
     probe_cli_harness, resolve_cli_binary, spawn_cli_login, CliHarnessKind,
 };
+use crate::provider::openai_compat::discover_provider_models;
 use crate::provider::store::{
     default_settings_path, load_persisted_settings, save_persisted_settings,
 };
@@ -15,8 +16,9 @@ use crate::triage::{
 use shared_contract::{
     mask_api_key_hint, AgentKind, CliAuthStatus, CliHarnessStatus, CliLoginRequest,
     CliLoginResponse, ConnectCliProviderRequest, ConnectCliProviderResponse, LayaModeDto,
-    LayaTriageSettingsView, OpenAiCompatSettingsView, ProviderKindDto, ProviderSettingsResponse,
-    TestLayaResponse, TestProviderResponse, UpdateProviderSettingsRequest,
+    LayaTriageSettingsView, ListProviderModelsRequest, ListProviderModelsResponse,
+    OpenAiCompatSettingsView, ProviderKindDto, ProviderSettingsResponse, TestLayaResponse,
+    TestProviderResponse, UpdateProviderSettingsRequest,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -469,6 +471,9 @@ impl ProviderManager {
             if let Some(api_key) = &compat.api_key {
                 next.openai_compat.api_key = api_key.trim().to_owned();
             }
+            if let Some(api_format) = compat.api_format {
+                next.openai_compat.api_format = api_format;
+            }
         }
         if let Some(laya) = &patch.laya_triage {
             if let Some(enabled) = laya.enabled {
@@ -538,6 +543,34 @@ impl ProviderManager {
         };
 
         Self::ping_provider(kind, cfg).await
+    }
+
+    pub async fn list_remote_models(
+        &self,
+        req: &ListProviderModelsRequest,
+    ) -> ListProviderModelsResponse {
+        let cfg = self.current_config();
+        let explicit_key = req
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
+
+        let effective_key = match explicit_key {
+            Some(k) => k.to_owned(),
+            None if same_provider_origin(&req.base_url, &cfg.openai_compat.base_url) => {
+                cfg.openai_compat.api_key
+            }
+            None => String::new(),
+        };
+
+        discover_provider_models(
+            &req.base_url,
+            &effective_key,
+            req.api_format,
+            Duration::from_secs(10),
+        )
+        .await
     }
 
     /// Sends one real JSON request through `kind` so a "connected" state means a model answered.
@@ -725,6 +758,7 @@ fn build_settings_view(
             base_url: cfg.openai_compat.base_url.clone(),
             model: cfg.openai_compat.model.clone(),
             vision_model: cfg.openai_compat.vision_model.clone(),
+            api_format: cfg.openai_compat.api_format,
             has_api_key,
             api_key_hint,
         },
@@ -744,6 +778,17 @@ fn build_settings_view(
             api_key_hint: laya_key_hint,
         },
     }
+}
+
+fn same_provider_origin(a: &str, b: &str) -> bool {
+    let origin_of = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        let scheme_end = trimmed.find("://")?;
+        let after = &trimmed[scheme_end + 3..];
+        let end = after.find(['/', '?']).unwrap_or(after.len());
+        Some(trimmed[..scheme_end + 3 + end].to_ascii_lowercase())
+    };
+    matches!((origin_of(a), origin_of(b)), (Some(x), Some(y)) if x == y)
 }
 
 fn quick_cli_status(

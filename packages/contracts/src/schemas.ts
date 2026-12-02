@@ -232,6 +232,13 @@ export const VerifyQuestionSchema = z.object({
 });
 export type VerifyQuestion = z.infer<typeof VerifyQuestionSchema>;
 
+export const AppliedSkillRefSchema = z.object({
+  skillId: z.string().min(1),
+  name: z.string().min(1),
+  version: z.number().int().min(1),
+});
+export type AppliedSkillRef = z.infer<typeof AppliedSkillRefSchema>;
+
 export const ScanReportSchema = z.object({
   schemaVersion: z.string().min(1),
   scanId: ScanIdSchema,
@@ -245,8 +252,8 @@ export const ScanReportSchema = z.object({
   explanationVi: z.string(),
   reasonsVi: z.array(z.string()),
   verifyQuestions: z.array(VerifyQuestionSchema),
-  shareableSummaryVi: z.string(),
   agentFindings: z.array(AgentFindingSchema),
+  appliedSkills: z.array(AppliedSkillRefSchema).optional(),
   totalLatencyMs: z.number().int().nonnegative(),
 });
 export type ScanReport = z.infer<typeof ScanReportSchema>;
@@ -405,10 +412,22 @@ export const ProviderKindSchema = z.enum([
 ]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 
+export const ApiFormatSchema = z.enum([
+  "AUTO",
+  "OPENAI_CHAT",
+  "OPENAI_RESPONSES",
+  "ANTHROPIC_MESSAGES",
+  "GOOGLE_GEMINI",
+  "AZURE_OPENAI",
+  "BEDROCK_CONVERSE",
+]);
+export type ApiFormat = z.infer<typeof ApiFormatSchema>;
+
 export const OpenAiCompatSettingsViewSchema = z.object({
   baseUrl: z.string(),
   model: z.string(),
   visionModel: z.string().optional(),
+  apiFormat: ApiFormatSchema.optional(),
   hasApiKey: z.boolean(),
   apiKeyHint: z.string().optional(),
 });
@@ -477,9 +496,10 @@ export type ProviderSettingsResponse = z.infer<
 
 export const OpenAiCompatSettingsUpdateSchema = z.object({
   baseUrl: z.string().max(MAX_URL_LEN).optional(),
-  apiKey: z.string().max(512).optional(),
+  apiKey: z.string().max(4096).optional(),
   model: z.string().max(200).optional(),
   visionModel: z.string().max(200).optional(),
+  apiFormat: ApiFormatSchema.optional(),
 });
 export type OpenAiCompatSettingsUpdate = z.infer<
   typeof OpenAiCompatSettingsUpdateSchema
@@ -490,7 +510,7 @@ export const LayaTriageSettingsUpdateSchema = z.object({
   mode: LayaModeSchema.optional(),
   variant: z.string().max(64).optional(),
   baseUrl: z.string().max(MAX_URL_LEN).optional(),
-  apiKey: z.string().max(512).optional(),
+  apiKey: z.string().max(4096).optional(),
   model: z.string().max(200).optional(),
   threshold: z.number().min(0.05).max(0.95).optional(),
 });
@@ -557,9 +577,35 @@ export const TestProviderResponseSchema = z.object({
 });
 export type TestProviderResponse = z.infer<typeof TestProviderResponseSchema>;
 
+export const ListProviderModelsRequestSchema = z.object({
+  baseUrl: z.string().min(1).max(MAX_URL_LEN),
+  apiKey: z.string().max(4096).optional(),
+  apiFormat: ApiFormatSchema.optional(),
+});
+export type ListProviderModelsRequest = z.infer<
+  typeof ListProviderModelsRequestSchema
+>;
+
+export const ProviderModelOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  ownedBy: z.string().optional(),
+});
+export type ProviderModelOption = z.infer<typeof ProviderModelOptionSchema>;
+
+export const ListProviderModelsResponseSchema = z.object({
+  ok: z.boolean(),
+  protocol: z.string(),
+  models: z.array(ProviderModelOptionSchema).default([]),
+  message: z.string().optional(),
+});
+export type ListProviderModelsResponse = z.infer<
+  typeof ListProviderModelsResponseSchema
+>;
+
 export const TriageSourceSchema = z.enum([
   "LOCAL_GATE",
-  "COMMUNITY_LIST",
+  "THREAT_LIST",
   "LAYA_SYSTEM_ONE",
 ]);
 export type TriageSource = z.infer<typeof TriageSourceSchema>;
@@ -567,10 +613,10 @@ export type TriageSource = z.infer<typeof TriageSourceSchema>;
 export const TriageDecisionSchema = z.enum([
   "SKIP_INTERNAL",
   "SKIP_OFFICIAL_WHITELIST",
-  "SKIP_COMMUNITY_WHITELIST",
+  "SKIP_THREAT_WHITELIST",
   "SKIP_LAYA_BENIGN",
   "SCAN_LOOKALIKE",
-  "SCAN_COMMUNITY_BLACKLIST",
+  "SCAN_THREAT_BLACKLIST",
   "SCAN_LAYA_SUSPICIOUS",
   "SCAN_UNTRUSTED_UNKNOWN",
 ]);
@@ -645,3 +691,328 @@ export interface ThreatSyncQuery {
   listKind?: ThreatListKind;
   updatedAfter?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Self-Learning Loop Contracts (Hermes-inspired)
+// ---------------------------------------------------------------------------
+
+export const MAX_GLOBAL_MEMORY_CHARS = 2400;
+export const MAX_USER_PROFILE_CHARS = 1400;
+export const MAX_SKILL_BODY_CHARS = 3000;
+export const MAX_TEACH_LESSON_CHARS = 2000;
+
+export const LearningApprovalModeSchema = z.enum([
+  "STAGED_APPROVAL",
+  "AUTO_APPLY_SAFE",
+  "STRICT_APPROVAL",
+]);
+export type LearningApprovalMode = z.infer<typeof LearningApprovalModeSchema>;
+
+export const LearningStorageModeSchema = z.enum([
+  "HYBRID_POSTGRES_AND_FILES",
+  "LOCAL_FILES_ONLY",
+]);
+export type LearningStorageMode = z.infer<typeof LearningStorageModeSchema>;
+
+export const SkillScopeSchema = z.enum(["GLOBAL", "PERSONAL"]);
+export type SkillScope = z.infer<typeof SkillScopeSchema>;
+
+export const SkillOriginSchema = z.enum([
+  "SEED",
+  "LEARNED_FEEDBACK",
+  "LEARNED_REVIEW",
+  "MANUAL_TEACH",
+]);
+export type SkillOrigin = z.infer<typeof SkillOriginSchema>;
+
+export const SkillStatusSchema = z.enum(["ACTIVE", "DISABLED", "DEPRECATED"]);
+export type SkillStatus = z.infer<typeof SkillStatusSchema>;
+
+export const MemoryKindSchema = z.enum(["GLOBAL_MEMORY", "USER_PROFILE"]);
+export type MemoryKind = z.infer<typeof MemoryKindSchema>;
+
+export const ProposalKindSchema = z.enum([
+  "CREATE_SKILL",
+  "PATCH_SKILL",
+  "DEPRECATE_SKILL",
+  "UPSERT_MEMORY",
+  "PRUNE_MEMORY",
+]);
+export type ProposalKind = z.infer<typeof ProposalKindSchema>;
+
+export const ProposalStatusSchema = z.enum([
+  "PENDING_REVIEW",
+  "AUTO_APPLIED",
+  "APPROVED",
+  "REJECTED",
+  "BLOCKED_SECURITY",
+  "ROLLED_BACK",
+]);
+export type ProposalStatus = z.infer<typeof ProposalStatusSchema>;
+
+export const ProposalImpactSchema = z.enum(["LOW", "HIGH"]);
+export type ProposalImpact = z.infer<typeof ProposalImpactSchema>;
+
+export const LearningTriggerSourceSchema = z.enum([
+  "FEEDBACK",
+  "PERIODIC_REVIEW",
+  "MANUAL_TEACH",
+]);
+export type LearningTriggerSource = z.infer<typeof LearningTriggerSourceSchema>;
+
+export const SecurityRiskGradeSchema = z.enum(["LOW", "MEDIUM", "HIGH"]);
+export type SecurityRiskGrade = z.infer<typeof SecurityRiskGradeSchema>;
+
+export const TeachTargetKindSchema = z.enum([
+  "AUTO",
+  "SKILL",
+  "GLOBAL_MEMORY",
+  "USER_PROFILE",
+]);
+export type TeachTargetKind = z.infer<typeof TeachTargetKindSchema>;
+
+export const RevisionTargetKindSchema = z.enum(["SKILL", "MEMORY"]);
+export type RevisionTargetKind = z.infer<typeof RevisionTargetKindSchema>;
+
+export const LearningSettingsSchema = z.object({
+  enabled: z.boolean(),
+  approvalMode: LearningApprovalModeSchema,
+  nudgeIntervalScans: z.number().int().min(1).max(100),
+  maxDistillCallsPerHour: z.number().int().min(1).max(200),
+  injectEpisodicPrecedent: z.boolean(),
+});
+export type LearningSettings = z.infer<typeof LearningSettingsSchema>;
+
+export const UpdateLearningSettingsRequestSchema = z.object({
+  enabled: z.boolean().optional(),
+  approvalMode: LearningApprovalModeSchema.optional(),
+  nudgeIntervalScans: z.number().int().min(1).max(100).optional(),
+  maxDistillCallsPerHour: z.number().int().min(1).max(200).optional(),
+  injectEpisodicPrecedent: z.boolean().optional(),
+});
+export type UpdateLearningSettingsRequest = z.infer<
+  typeof UpdateLearningSettingsRequestSchema
+>;
+
+export const LearningOverviewResponseSchema = z.object({
+  storageMode: LearningStorageModeSchema,
+  learningDir: z.string(),
+  settings: LearningSettingsSchema,
+  activeSkills: z.number().int().nonnegative(),
+  totalSkills: z.number().int().nonnegative(),
+  pendingProposals: z.number().int().nonnegative(),
+  blockedProposals: z.number().int().nonnegative(),
+  totalEpisodes: z.number().int().nonnegative(),
+  totalSkillHits: z.number().int().nonnegative(),
+  globalMemoryChars: z.number().int().nonnegative(),
+  globalMemoryLimit: z.number().int().positive(),
+  userProfileChars: z.number().int().nonnegative(),
+  userProfileLimit: z.number().int().positive(),
+  lastReviewAt: z.iso.datetime().optional(),
+  distillCallsLastHour: z.number().int().nonnegative(),
+});
+export type LearningOverviewResponse = z.infer<
+  typeof LearningOverviewResponseSchema
+>;
+
+export const LearningSkillSummarySchema = z.object({
+  skillId: z.string().min(2).max(63),
+  name: z.string().min(1),
+  description: z.string().min(1),
+  targetAgents: z.array(AgentKindSchema).default([]),
+  channels: z.array(ScanChannelSchema).default([]),
+  triggerKeywords: z.array(z.string()).default([]),
+  triggerSignals: z.array(z.string()).default([]),
+  domainPatterns: z.array(z.string()).default([]),
+  scope: SkillScopeSchema,
+  origin: SkillOriginSchema,
+  status: SkillStatusSchema,
+  version: z.number().int().min(1),
+  confidence: z.number().min(0).max(1),
+  hitCount: z.number().int().nonnegative(),
+  lastHitAt: z.iso.datetime().optional(),
+  updatedAt: z.iso.datetime(),
+});
+export type LearningSkillSummary = z.infer<typeof LearningSkillSummarySchema>;
+
+export const LearningRevisionViewSchema = z.object({
+  revisionId: z.uuid(),
+  targetKind: RevisionTargetKindSchema,
+  targetKey: z.string().min(1),
+  version: z.number().int().min(1),
+  proposalId: z.uuid().optional(),
+  summaryVi: z.string(),
+  createdAt: z.iso.datetime(),
+});
+export type LearningRevisionView = z.infer<typeof LearningRevisionViewSchema>;
+
+export const LearningSkillDetailSchema = z.object({
+  summary: LearningSkillSummarySchema,
+  bodyMd: z.string(),
+  revisions: z.array(LearningRevisionViewSchema).default([]),
+});
+export type LearningSkillDetail = z.infer<typeof LearningSkillDetailSchema>;
+
+export const UpdateSkillRequestSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().min(1).max(300).optional(),
+  status: SkillStatusSchema.optional(),
+  targetAgents: z.array(AgentKindSchema).optional(),
+  channels: z.array(ScanChannelSchema).optional(),
+  triggerKeywords: z.array(z.string()).max(24).optional(),
+  triggerSignals: z.array(z.string()).max(24).optional(),
+  domainPatterns: z.array(z.string()).max(24).optional(),
+  bodyMd: z.string().trim().min(1).max(MAX_SKILL_BODY_CHARS).optional(),
+});
+export type UpdateSkillRequest = z.infer<typeof UpdateSkillRequestSchema>;
+
+export const DeleteSkillResponseSchema = z.object({
+  deleted: z.boolean(),
+  skillId: z.string().min(1),
+});
+export type DeleteSkillResponse = z.infer<typeof DeleteSkillResponseSchema>;
+
+export const LearningMemoryViewSchema = z.object({
+  kind: MemoryKindSchema,
+  contentMd: z.string(),
+  charCount: z.number().int().nonnegative(),
+  charLimit: z.number().int().positive(),
+  version: z.number().int().min(1),
+  updatedAt: z.iso.datetime(),
+  revisions: z.array(LearningRevisionViewSchema).default([]),
+});
+export type LearningMemoryView = z.infer<typeof LearningMemoryViewSchema>;
+
+export const LearningMemoriesResponseSchema = z.object({
+  globalMemory: LearningMemoryViewSchema,
+  userProfile: LearningMemoryViewSchema,
+});
+export type LearningMemoriesResponse = z.infer<
+  typeof LearningMemoriesResponseSchema
+>;
+
+export const UpdateMemoryRequestSchema = z.object({
+  contentMd: z.string().max(MAX_GLOBAL_MEMORY_CHARS),
+});
+export type UpdateMemoryRequest = z.infer<typeof UpdateMemoryRequestSchema>;
+
+export const SecurityScanFindingSchema = z.object({
+  code: z.string().min(1),
+  severity: SecurityRiskGradeSchema,
+  messageVi: z.string(),
+});
+export type SecurityScanFinding = z.infer<typeof SecurityScanFindingSchema>;
+
+export const SecurityScanReportSchema = z.object({
+  passed: z.boolean(),
+  riskGrade: SecurityRiskGradeSchema,
+  findings: z.array(SecurityScanFindingSchema).default([]),
+});
+export type SecurityScanReport = z.infer<typeof SecurityScanReportSchema>;
+
+export const LearningProposalViewSchema = z.object({
+  proposalId: z.uuid(),
+  triggerSource: LearningTriggerSourceSchema,
+  kind: ProposalKindSchema,
+  status: ProposalStatusSchema,
+  impactLevel: ProposalImpactSchema,
+  scope: SkillScopeSchema,
+  targetKey: z.string().min(1),
+  titleVi: z.string(),
+  rationaleVi: z.string(),
+  diffPreview: z.string(),
+  securityReport: SecurityScanReportSchema,
+  sourceScanId: z.uuid().optional(),
+  sourceFeedbackId: z.uuid().optional(),
+  appliedRevisionId: z.uuid().optional(),
+  decisionReason: z.string().optional(),
+  createdAt: z.iso.datetime(),
+  decidedAt: z.iso.datetime().optional(),
+});
+export type LearningProposalView = z.infer<typeof LearningProposalViewSchema>;
+
+export const ProposalDecisionRequestSchema = z.object({
+  reason: z.string().max(500).optional(),
+});
+export type ProposalDecisionRequest = z.infer<
+  typeof ProposalDecisionRequestSchema
+>;
+
+export const RollbackResponseSchema = z.object({
+  revisionId: z.uuid(),
+  targetKind: RevisionTargetKindSchema,
+  targetKey: z.string().min(1),
+  restoredVersion: z.number().int().min(1),
+  messageVi: z.string(),
+});
+export type RollbackResponse = z.infer<typeof RollbackResponseSchema>;
+
+export const ManualTeachRequestSchema = z.object({
+  title: z.string().trim().min(1).max(140),
+  lesson: z.string().trim().min(1).max(MAX_TEACH_LESSON_CHARS),
+  channel: ScanChannelSchema.optional(),
+  sampleText: z.string().max(4000).optional(),
+  targetKind: TeachTargetKindSchema.optional(),
+});
+export type ManualTeachRequest = z.infer<typeof ManualTeachRequestSchema>;
+
+export const ManualTeachResponseSchema = z.object({
+  proposals: z.array(LearningProposalViewSchema),
+  summaryVi: z.string(),
+});
+export type ManualTeachResponse = z.infer<typeof ManualTeachResponseSchema>;
+
+export const TriggerReviewResponseSchema = z.object({
+  reviewedEpisodes: z.number().int().nonnegative(),
+  createdProposals: z.number().int().nonnegative(),
+  proposals: z.array(LearningProposalViewSchema),
+  messageVi: z.string(),
+});
+export type TriggerReviewResponse = z.infer<typeof TriggerReviewResponseSchema>;
+
+export const LearningTimelineEventSchema = z.object({
+  eventId: z.uuid(),
+  eventType: z.string().min(1),
+  titleVi: z.string(),
+  detailVi: z.string(),
+  targetKey: z.string().optional(),
+  proposalId: z.uuid().optional(),
+  revisionId: z.uuid().optional(),
+  createdAt: z.iso.datetime(),
+});
+export type LearningTimelineEvent = z.infer<typeof LearningTimelineEventSchema>;
+
+export const EpisodeSearchHitSchema = z.object({
+  scanId: ScanIdSchema,
+  channel: ScanChannelSchema,
+  targetPreview: z.string(),
+  riskLevel: RiskLevelSchema,
+  riskScore: z.number().int().min(0).max(100),
+  signals: z.array(z.string()).default([]),
+  summaryVi: z.string(),
+  feedbackVerdict: FeedbackVerdictSchema.optional(),
+  feedbackNote: z.string().optional(),
+  appliedSkillIds: z.array(z.string()).default([]),
+  createdAt: z.iso.datetime(),
+});
+export type EpisodeSearchHit = z.infer<typeof EpisodeSearchHitSchema>;
+
+export const EpisodeSearchResponseSchema = z.object({
+  query: z.string(),
+  hits: z.array(EpisodeSearchHitSchema),
+});
+export type EpisodeSearchResponse = z.infer<typeof EpisodeSearchResponseSchema>;
+
+export const TrashFileResultSchema = z.object({
+  moved: z.boolean(),
+  fileName: z.string(),
+  remainingAlerts: z.number().int().nonnegative(),
+});
+export type TrashFileResult = z.infer<typeof TrashFileResultSchema>;
+
+export const ManualFileScanResultSchema = z.object({
+  report: ScanReportSchema,
+  previewImageDataUrl: z.string().nullable().optional(),
+  filePath: z.string().nullable().optional(),
+});
+export type ManualFileScanResult = z.infer<typeof ManualFileScanResultSchema>;

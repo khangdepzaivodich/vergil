@@ -23,8 +23,16 @@ const FILE_DEBOUNCE: Duration = Duration::from_millis(300);
 const RESCAN_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_PDF_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_HASH_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_MANUAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_TEXT_SCAN_BYTES: usize = 64 * 1024;
 const MAGIC_HEADER_LEN: usize = 8;
 const MAX_FILE_NAME_CHARS: usize = 255;
+
+const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+const TEXT_AND_SCRIPT_EXTENSIONS: &[&str] = &[
+    "txt", "csv", "md", "html", "htm", "eml", "json", "xml", "log", "bat", "cmd", "ps1", "vbs",
+    "vbe", "js", "jse", "hta", "wsf",
+];
 
 const DANGEROUS_EXEC_EXTENSIONS: &[&str] = &[
     "exe", "scr", "lnk", "bat", "cmd", "vbs", "vbe", "js", "jse", "hta", "com", "pif", "msi",
@@ -65,6 +73,16 @@ pub enum InstantFileThreat {
 pub struct ExtractedPdfData {
     pub text: Option<String>,
     pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualFileScanResult {
+    pub report: ScanReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
 }
 
 fn url_regex() -> Option<&'static Regex> {
@@ -245,9 +263,6 @@ pub fn build_instant_file_threat_report(
     let explanation_vi = format!(
         "Tệp \"{preview}\" có dấu hiệu ngụy trang thành tài liệu/ảnh nhưng thực chất chứa mã thực thi hoặc ký tự đánh lừa. Không mở tệp này."
     );
-    let shareable_summary_vi = format!(
-        "[Vergil] Cảnh báo NGUY HIỂM (98/100) với tệp \"{preview}\": phát hiện tệp giả mạo đuôi/định dạng thực thi. Tuyệt đối KHÔNG mở tệp và xác nhận lại với người gửi."
-    );
 
     ScanReport {
         schema_version: SCHEMA_VERSION.to_owned(),
@@ -271,8 +286,8 @@ pub fn build_instant_file_threat_report(
                 safe_answer_hint_vi: "Tài khoản Zalo/Facebook bị chiếm quyền thường gửi hàng loạt tệp giả hóa đơn hoặc hồ sơ.".to_owned(),
             },
         ],
-        shareable_summary_vi,
         agent_findings: Vec::new(),
+        applied_skills: Vec::new(),
         total_latency_ms: latency_ms,
     }
 }
@@ -624,7 +639,8 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                                 is_double_extension: false,
                             });
                             let reason = entry.reason_vi.unwrap_or_else(|| {
-                                "Mã băm tệp trùng khớp danh sách độc hại cộng đồng.".to_owned()
+                                "Mã băm tệp trùng khớp danh sách chặn của hệ thống Vergil."
+                                    .to_owned()
                             });
                             let latency_ms = u32::try_from(hash_lookup_start.elapsed().as_millis())
                                 .unwrap_or(u32::MAX);
@@ -646,12 +662,10 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                                 reasons_vi: vec![reason, format!("SHA-256: {hash}")],
                                 verify_questions: vec![VerifyQuestion {
                                     question_vi: "Bạn có chắc nguồn tải tệp này là chính thức và an toàn không?".to_owned(),
-                                    safe_answer_hint_vi: "Không mở tệp đã bị cộng đồng cảnh báo mã độc.".to_owned(),
+                                    safe_answer_hint_vi: "Không mở tệp đã bị hệ thống Vergil gắn cờ mã độc.".to_owned(),
                                 }],
-                                shareable_summary_vi: format!(
-                                    "[Vergil] Cảnh báo NGUY HIỂM (96/100) với tệp {preview}: trùng mã băm cảnh báo cộng đồng."
-                                ),
                                 agent_findings: Vec::new(),
+                                applied_skills: Vec::new(),
                                 total_latency_ms: latency_ms,
                             };
                             state.record_local_scan(&report);
@@ -744,12 +758,403 @@ async fn post_file_scan(
         .map_err(|e| format!("File {e}"))
 }
 
+#[must_use]
+pub(crate) fn is_supported_image_extension(file_name: &str) -> bool {
+    Path::new(file_name.trim().trim_end_matches('.'))
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            SUPPORTED_IMAGE_EXTENSIONS.contains(&lower.as_str())
+        })
+}
+
+#[must_use]
+pub(crate) fn is_direct_executable_extension(file_name: &str) -> bool {
+    Path::new(file_name.trim().trim_end_matches('.'))
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            DANGEROUS_EXEC_EXTENSIONS.contains(&lower.as_str())
+        })
+}
+
+fn is_text_or_script_extension(file_name: &str) -> bool {
+    Path::new(file_name.trim().trim_end_matches('.'))
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            TEXT_AND_SCRIPT_EXTENSIONS.contains(&lower.as_str())
+        })
+}
+
+pub(crate) fn extract_text_file_data(path: &Path) -> Option<ExtractedPdfData> {
+    let file_name = path.file_name()?.to_str()?;
+    if !is_text_or_script_extension(file_name) {
+        return None;
+    }
+
+    let mut file = File::open(path).ok()?;
+    let mut buf = vec![0u8; MAX_TEXT_SCAN_BYTES];
+    let mut total = 0;
+    while total < buf.len() {
+        let n = file.read(&mut buf[total..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    let slice = &buf[..total];
+    if slice.contains(&0) {
+        return None;
+    }
+
+    let raw_text = String::from_utf8_lossy(slice);
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return Some(ExtractedPdfData {
+            text: None,
+            urls: Vec::new(),
+        });
+    }
+
+    let mut urls = Vec::new();
+    let mut seen_urls = HashSet::new();
+    if let Some(re) = url_regex() {
+        for m in re.find_iter(trimmed) {
+            if urls.len() >= MAX_EXTRACTED_URLS {
+                break;
+            }
+            push_valid_url(m.as_str(), &mut urls, &mut seen_urls);
+        }
+    }
+
+    let bounded = truncate_utf8_bytes(trimmed, MAX_TEXT_LEN);
+    Some(ExtractedPdfData {
+        text: if bounded.is_empty() {
+            None
+        } else {
+            Some(bounded)
+        },
+        urls,
+    })
+}
+
+pub(crate) fn combine_optional_notes(
+    user_note: Option<&str>,
+    extracted_text: Option<&str>,
+) -> Option<String> {
+    let note_clean = user_note.map(str::trim).filter(|s| !s.is_empty());
+    let text_clean = extracted_text.map(str::trim).filter(|s| !s.is_empty());
+    let combined = match (note_clean, text_clean) {
+        (Some(n), Some(t)) => format!("Ngữ cảnh người dùng: {n}\n\n{t}"),
+        (Some(n), None) => format!("Ngữ cảnh người dùng: {n}"),
+        (None, Some(t)) => t.to_owned(),
+        (None, None) => return None,
+    };
+    Some(truncate_utf8_bytes(&combined, MAX_TEXT_LEN))
+}
+
+pub(crate) async fn inspect_and_scan_manual_file(
+    state: &DesktopRuntimeState,
+    path: &Path,
+    note: Option<&str>,
+) -> Result<ManualFileScanResult, String> {
+    if path.is_dir() {
+        return Err("Hiện chỉ hỗ trợ kiểm tra từng tệp, chưa hỗ trợ kéo cả thư mục.".to_owned());
+    }
+    if !path.is_file() {
+        return Err("Không tìm thấy tệp hợp lệ trên máy.".to_owned());
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(bounded_file_name)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Tên tệp không hợp lệ.".to_owned())?;
+    let path_str = path.to_string_lossy().into_owned();
+
+    let inspect_start = Instant::now();
+    let inspect_path = path.to_path_buf();
+    let threats = tokio::task::spawn_blocking(move || inspect_file_instant(&inspect_path))
+        .await
+        .map_err(|e| format!("Không kiểm tra được tệp: {e}"))??;
+    if !threats.is_empty() {
+        let latency_ms = u32::try_from(inspect_start.elapsed().as_millis()).unwrap_or(1);
+        let report = build_instant_file_threat_report(&file_name, &threats, latency_ms);
+        state.record_local_scan(&report);
+        state.remember_manual_scanned_file(path);
+        return Ok(ManualFileScanResult {
+            report,
+            preview_image_data_url: None,
+            file_path: Some(path_str),
+        });
+    }
+
+    if is_supported_image_extension(&file_name) {
+        let meta = fs::metadata(path).map_err(|e| format!("Không đọc được tệp ảnh: {e}"))?;
+        if meta.len() > MAX_MANUAL_IMAGE_BYTES {
+            return Err("Ảnh vượt quá giới hạn 20 MB.".to_owned());
+        }
+        let img_path = path.to_path_buf();
+        let bytes = tokio::task::spawn_blocking(move || fs::read(&img_path))
+            .await
+            .map_err(|e| format!("Lỗi đọc ảnh: {e}"))?
+            .map_err(|e| format!("Không đọc được tệp ảnh: {e}"))?;
+
+        let started = Instant::now();
+        let decode_bytes = bytes.clone();
+        let (qr, encoded) = tokio::task::spawn_blocking(move || {
+            let qr = crate::qr_decoder::decode_qr_from_image_bytes(&decode_bytes);
+            let encoded = crate::qr_decoder::encode_image_bytes_for_vision(&decode_bytes, 1600);
+            (qr, encoded)
+        })
+        .await
+        .map_err(|e| format!("Lỗi xử lý ảnh: {e}"))?;
+        let (b64, data_url) = encoded?;
+
+        if let Some(local_block) = crate::qr_decoder::check_qr_urls_local_blacklist(
+            &qr.extracted_urls,
+            state.local_store().map(Arc::as_ref),
+        ) {
+            state.record_local_scan(&local_block);
+            state.record_local_scan_image(local_block.scan_id, &b64);
+            state.remember_manual_scanned_file(path);
+            return Ok(ManualFileScanResult {
+                report: local_block,
+                preview_image_data_url: Some(data_url),
+                file_path: Some(path_str),
+            });
+        }
+
+        let client_latency_ms = u32::try_from(started.elapsed().as_millis()).ok();
+        let note_with_qr = combine_optional_notes(note, qr.summary_text.as_deref());
+        let req = ScanRequest {
+            client_id: Some(state.client_id()),
+            channel: ScanChannel::ChatImage,
+            input: ScanInput::Chat {
+                text: note_with_qr,
+                extracted_urls: qr.extracted_urls,
+                image_base64: Some(b64.clone()),
+                source_app: Some("ManualDropzone".to_owned()),
+            },
+            client_latency_ms,
+        };
+        req.validate()
+            .map_err(|v| format!("Yêu cầu kiểm tra ảnh không hợp lệ: {v:?}"))?;
+
+        let report =
+            crate::scan_client::scan_without_progress(state, &req, Duration::from_secs(60))
+                .await
+                .map_err(|e| e.to_string())?;
+        state.record_local_scan(&report);
+        state.record_local_scan_image(report.scan_id, &b64);
+        state.remember_manual_scanned_file(path);
+        return Ok(ManualFileScanResult {
+            report,
+            preview_image_data_url: Some(data_url),
+            file_path: Some(path_str),
+        });
+    }
+
+    let hash_path = path.to_path_buf();
+    let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&hash_path))
+        .await
+        .ok()
+        .flatten();
+
+    let hash_lookup_start = Instant::now();
+    if let (Some(store), Some(hash)) = (state.local_store(), sha256.as_deref()) {
+        if let Some(entry) = store.lookup_file_hash_threat(hash) {
+            if entry.list_kind == ThreatListKind::Blacklist {
+                let preview = build_safe_preview(&ScanInput::File {
+                    file_name: file_name.clone(),
+                    sha256: None,
+                    extracted_urls: Vec::new(),
+                    extracted_pdf_text: None,
+                    is_double_extension: false,
+                });
+                let reason = entry.reason_vi.unwrap_or_else(|| {
+                    "Mã băm tệp trùng khớp danh sách chặn của hệ thống Vergil.".to_owned()
+                });
+                let latency_ms =
+                    u32::try_from(hash_lookup_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+                let report = ScanReport {
+                    schema_version: SCHEMA_VERSION.to_owned(),
+                    scan_id: Uuid::new_v4(),
+                    created_at: Utc::now(),
+                    channel: ScanChannel::FileDownload,
+                    target_preview: preview.clone(),
+                    risk_level: RiskLevel::Critical,
+                    risk_score: 96,
+                    recommended_action: RecommendedAction::OverlayBlock,
+                    headline_vi: format!(
+                        "Cảnh báo nguy hiểm: Tệp {preview} thuộc danh sách chặn"
+                    ),
+                    explanation_vi: format!(
+                        "Tệp \"{preview}\" có mã SHA-256 trùng khớp chỉ báo nguy hiểm đã đồng bộ cục bộ: {reason}"
+                    ),
+                    reasons_vi: vec![reason, format!("SHA-256: {hash}")],
+                    verify_questions: vec![VerifyQuestion {
+                        question_vi: "Bạn có chắc nguồn tải tệp này là chính thức và an toàn không?".to_owned(),
+                        safe_answer_hint_vi: "Không mở tệp đã bị hệ thống Vergil gắn cờ mã độc.".to_owned(),
+                    }],
+                    agent_findings: Vec::new(),
+                    applied_skills: Vec::new(),
+                    total_latency_ms: latency_ms,
+                };
+                state.record_local_scan(&report);
+                state.remember_manual_scanned_file(path);
+                return Ok(ManualFileScanResult {
+                    report,
+                    preview_image_data_url: None,
+                    file_path: Some(path_str),
+                });
+            }
+        }
+    }
+
+    let extract_start = Instant::now();
+    let extract_path = path.to_path_buf();
+    let extracted = tokio::task::spawn_blocking(move || {
+        if is_pdf_file(&extract_path) {
+            extract_pdf_data_from_path(&extract_path).ok()
+        } else {
+            extract_text_file_data(&extract_path)
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let (extracted_urls, extracted_text) = match extracted {
+        Some(data) => (data.urls, data.text),
+        None => (Vec::new(), None),
+    };
+    let merged_text = combine_optional_notes(note, extracted_text.as_deref());
+
+    if merged_text.is_some() || !extracted_urls.is_empty() {
+        let client_latency_ms = u32::try_from(extract_start.elapsed().as_millis()).ok();
+        let req = ScanRequest {
+            client_id: Some(state.client_id()),
+            channel: ScanChannel::FileDownload,
+            input: ScanInput::File {
+                file_name,
+                sha256,
+                extracted_urls,
+                extracted_pdf_text: merged_text,
+                is_double_extension: false,
+            },
+            client_latency_ms,
+        };
+        req.validate()
+            .map_err(|v| format!("Yêu cầu kiểm tra tệp không hợp lệ: {v:?}"))?;
+        let report =
+            crate::scan_client::scan_without_progress(state, &req, Duration::from_secs(60))
+                .await
+                .map_err(|e| e.to_string())?;
+        state.record_local_scan(&report);
+        state.remember_manual_scanned_file(path);
+        return Ok(ManualFileScanResult {
+            report,
+            preview_image_data_url: None,
+            file_path: Some(path_str),
+        });
+    }
+
+    let latency_ms = u32::try_from(inspect_start.elapsed().as_millis()).unwrap_or(1);
+    let preview = build_safe_preview(&ScanInput::File {
+        file_name: file_name.clone(),
+        sha256: None,
+        extracted_urls: Vec::new(),
+        extracted_pdf_text: None,
+        is_double_extension: false,
+    });
+    let sha_line = sha256.map_or_else(
+        || "Tệp vượt giới hạn băm 25 MB để tính SHA-256 cục bộ.".to_owned(),
+        |h| format!("SHA-256: {h}"),
+    );
+
+    let report = if is_direct_executable_extension(&file_name) {
+        ScanReport {
+            schema_version: SCHEMA_VERSION.to_owned(),
+            scan_id: Uuid::new_v4(),
+            created_at: Utc::now(),
+            channel: ScanChannel::FileDownload,
+            target_preview: preview.clone(),
+            risk_level: RiskLevel::Medium,
+            risk_score: 58,
+            recommended_action: RecommendedAction::ToastWarn,
+            headline_vi: format!(
+                "Cần thận trọng: {preview} là tệp thực thi / cài đặt"
+            ),
+            explanation_vi: format!(
+                "Tệp \"{preview}\" có phần mở rộng thực thi hoặc kịch bản hệ thống nên tiềm ẩn rủi ro nếu nhận từ nguồn lạ. Vergil chưa phát hiện giả mạo tên hay khớp mã băm chặn sẵn, hãy xác minh rõ nguồn gốc trước khi chạy."
+            ),
+            reasons_vi: vec![
+                "Phần mở rộng thuộc nhóm tệp thực thi / cài đặt trực tiếp.".to_owned(),
+                sha_line,
+            ],
+            verify_questions: vec![
+                VerifyQuestion {
+                    question_vi: "Bạn có chủ động tải tệp cài đặt này từ trang chủ chính thức không?".to_owned(),
+                    safe_answer_hint_vi: "Không chạy tệp .exe, .msi, .apk, .lnk nhận từ tin nhắn lạ hoặc quảng cáo crack.".to_owned(),
+                },
+                VerifyQuestion {
+                    question_vi: "Nếu người quen gửi tệp qua mạng xã hội, bạn đã gọi xác nhận trực tiếp chưa?".to_owned(),
+                    safe_answer_hint_vi: "Tài khoản bị chiếm quyền thường gửi tệp giả mạo chứng từ để lây mã độc.".to_owned(),
+                },
+            ],
+            agent_findings: Vec::new(),
+            applied_skills: Vec::new(),
+            total_latency_ms: latency_ms,
+        }
+    } else {
+        ScanReport {
+            schema_version: SCHEMA_VERSION.to_owned(),
+            scan_id: Uuid::new_v4(),
+            created_at: Utc::now(),
+            channel: ScanChannel::FileDownload,
+            target_preview: preview.clone(),
+            risk_level: RiskLevel::Low,
+            risk_score: 5,
+            recommended_action: RecommendedAction::Allow,
+            headline_vi: format!(
+                "Kiểm tra sơ bộ an toàn: {preview}"
+            ),
+            explanation_vi: format!(
+                "Tệp \"{preview}\" không có dấu hiệu ngụy trang đuôi kép, ký tự ẩn RLO, mã thực thi giả mạo hay trùng khớp mã băm chặn sẵn. Lưu ý: tệp nhị phân/nén/Office chưa hỗ trợ giải nén phân tích nội dung sâu bên trong."
+            ),
+            reasons_vi: vec![
+                "Đã kiểm tra định dạng tên tệp, header thực thi và mã băm SHA-256 cục bộ.".to_owned(),
+                sha_line,
+            ],
+            verify_questions: Vec::new(),
+            agent_findings: Vec::new(),
+            applied_skills: Vec::new(),
+            total_latency_ms: latency_ms,
+        }
+    };
+
+    state.record_local_scan(&report);
+    state.remember_manual_scanned_file(path);
+    Ok(ManualFileScanResult {
+        report,
+        preview_image_data_url: None,
+        file_path: Some(path_str),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         build_instant_file_threat_report, detect_double_extension, extract_pdf_data_from_bytes,
-        has_unicode_rlo, inspect_file_instant, is_ignored_temp_file, truncate_utf8_bytes,
-        InstantFileThreat,
+        extract_text_file_data, has_unicode_rlo, inspect_file_instant,
+        is_direct_executable_extension, is_ignored_temp_file, is_supported_image_extension,
+        truncate_utf8_bytes, InstantFileThreat,
     };
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Document, Object, Stream};
@@ -923,5 +1328,29 @@ mod tests {
         assert_eq!(report.risk_score, 98);
         assert!(!report.reasons_vi.is_empty());
         assert_eq!(report.verify_questions.len(), 2);
+    }
+
+    #[test]
+    fn extracts_text_and_urls_from_text_and_script_files() {
+        let path = temp_test_file(
+            "huongdan.txt",
+            b"Bam vao https://momo-vn.com/qua?ref=1 de nhan thuong ngay",
+        );
+        let extracted = extract_text_file_data(&path).expect("text file should be extracted");
+        assert!(extracted
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("nhan thuong")));
+        assert_eq!(extracted.urls, vec!["https://momo-vn.com/qua?ref=1"]);
+        let _ = fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+
+        assert!(is_supported_image_extension("HoaDon.WEBP"));
+        assert!(!is_supported_image_extension("HoaDon.pdf"));
+        assert!(is_direct_executable_extension("setup.exe"));
+        assert!(is_direct_executable_extension("app.APK"));
+        assert!(!is_direct_executable_extension("readme.txt"));
     }
 }

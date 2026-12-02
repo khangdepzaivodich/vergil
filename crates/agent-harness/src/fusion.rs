@@ -82,8 +82,8 @@ impl RiskFusionPolicy {
         let mut base_score = compute_weighted_ai_score(findings);
 
         let has_official_domain = has_signal(&signals, "OFFICIAL_VERIFIED_DOMAIN");
-        let has_community_whitelist = has_signal(&signals, "COMMUNITY_WHITELIST_MATCH");
-        let has_community_blacklist = has_signal(&signals, "COMMUNITY_BLACKLIST_MATCH");
+        let has_threat_whitelist = has_signal(&signals, "THREAT_WHITELIST_MATCH");
+        let has_threat_blacklist = has_signal(&signals, "THREAT_BLACKLIST_MATCH");
         let has_tls_invalid = has_signal(&signals, "TLS_CERTIFICATE_INVALID");
         let has_lookalike = has_signal_prefix(&signals, "LOOKALIKE_");
         let has_otp_or_card = has_signal_prefix(&signals, "OTP_")
@@ -103,25 +103,89 @@ impl RiskFusionPolicy {
                 }
             );
         let has_malicious_app = has_signal(&signals, "MALICIOUS_APP_INSTALL");
+        let has_gambling_popups = has_signal(&signals, "GAMBLING_POPUP_ADS")
+            || has_signal(&signals, "GAMBLING_POPUP_OVERLAY");
+        let has_cracked_software = has_signal(&signals, "PIRATED_CRACKED_SOFTWARE");
+        let has_online_gambling = has_signal(&signals, "ONLINE_GAMBLING_BETTING");
+        let has_fake_doc_or_illegal = has_signal(&signals, "FAKE_DOCUMENT_ILLEGAL_SERVICE")
+            || has_signal(&signals, "ILLEGAL_ACTIVITY_GUIDE")
+            || has_signal(&signals, "ILLEGAL_SERVICE_ORDER_FORM");
+        let has_investment_scam = has_signal(&signals, "INVESTMENT_SCAM_PONZI");
+        let has_soft_cloaking = has_signal(&signals, "CLOAKING_CONTENT_MISMATCH")
+            || has_signal(&signals, "CLOAKING_CROSS_DOMAIN_REDIRECT")
+            || has_signal(&signals, "CLOAKING_HIDDEN_SENSITIVE_FORM");
+        let has_strong_cloaking = has_signal(&signals, "CLOAKING_DUAL_UA_EVASION");
+        let has_domain_risk_signal = has_lookalike
+            || has_threat_blacklist
+            || has_tls_invalid
+            || has_signal(&signals, "NEWLY_REGISTERED_DOMAIN")
+            || has_signal(&signals, "RAW_IP_HOST");
+        let has_non_domain_risk_score = findings.iter().any(|f| {
+            !f.timed_out
+                && matches!(f.agent, AgentKind::ContentChat | AgentKind::FormVisual)
+                && f.confidence > f64::EPSILON
+                && f.score >= 45
+        });
+        let has_corroborating_risk = has_non_domain_risk_score
+            || has_domain_risk_signal
+            || has_otp_or_card
+            || has_gambling_popups
+            || has_cracked_software
+            || has_online_gambling
+            || has_fake_doc_or_illegal
+            || has_investment_scam;
 
         let has_hard_contradiction = has_lookalike
-            || has_community_blacklist
+            || has_threat_blacklist
             || has_tls_invalid
             || has_double_ext
             || has_remote_combo
-            || has_malicious_app;
+            || has_malicious_app
+            || has_online_gambling
+            || has_fake_doc_or_illegal
+            || has_investment_scam
+            || has_strong_cloaking;
 
         if has_official_domain && !has_hard_contradiction && !has_otp_or_card {
             base_score = base_score.min(20);
             applied_rules.push("RULE_OFFICIAL_DOMAIN_WHITELIST_CAP".to_owned());
-        } else if has_community_whitelist && !has_hard_contradiction && !has_otp_or_card {
+        } else if has_threat_whitelist && !has_hard_contradiction && !has_otp_or_card {
             base_score = base_score.min(25);
-            applied_rules.push("RULE_COMMUNITY_WHITELIST_CAP".to_owned());
+            applied_rules.push("RULE_THREAT_WHITELIST_CAP".to_owned());
         }
 
-        if has_community_blacklist && base_score < 85 {
+        if has_gambling_popups && base_score < 45 {
+            base_score = 45;
+            applied_rules.push("RULE_GAMBLING_POPUP_FLOOR_45".to_owned());
+        }
+        if has_cracked_software && base_score < 45 {
+            base_score = 45;
+            applied_rules.push("RULE_CRACKED_SOFTWARE_FLOOR_45".to_owned());
+        }
+        if has_online_gambling && base_score < 72 {
+            base_score = 72;
+            applied_rules.push("RULE_ONLINE_GAMBLING_FLOOR_72".to_owned());
+        }
+        if has_strong_cloaking && has_corroborating_risk && base_score < 85 {
             base_score = 85;
-            applied_rules.push("RULE_COMMUNITY_BLACKLIST_FLOOR_85".to_owned());
+            applied_rules.push("RULE_CONFIRMED_CLOAKING_RISK_FLOOR_85".to_owned());
+        } else if (has_strong_cloaking || (has_soft_cloaking && has_corroborating_risk))
+            && base_score < 74
+        {
+            base_score = 74;
+            applied_rules.push("RULE_CLOAKING_RISK_ASYMMETRY_FLOOR_74".to_owned());
+        }
+        if has_fake_doc_or_illegal && base_score < 78 {
+            base_score = 78;
+            applied_rules.push("RULE_ILLEGAL_CONTENT_FLOOR_78".to_owned());
+        }
+        if has_investment_scam && base_score < 78 {
+            base_score = 78;
+            applied_rules.push("RULE_INVESTMENT_SCAM_FLOOR_78".to_owned());
+        }
+        if has_threat_blacklist && base_score < 85 {
+            base_score = 85;
+            applied_rules.push("RULE_THREAT_BLACKLIST_FLOOR_85".to_owned());
         }
         if has_malicious_app && base_score < 85 {
             base_score = 85;

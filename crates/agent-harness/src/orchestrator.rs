@@ -3,6 +3,7 @@ use crate::config::TimeBudgets;
 use crate::error::HarnessError;
 use crate::fusion::{DefaultThresholds, FusionOutcome, RiskFusionPolicy, ThresholdProvider};
 use crate::guardrails::validate_agent_finding_bounds;
+use crate::learning::{LearnedPromptContext, LearningContextProvider, NoopLearningContextProvider};
 use chrono::Utc;
 use metrics::{counter, histogram};
 use shared_contract::{
@@ -41,6 +42,7 @@ pub struct Orchestrator {
     explainer: Arc<dyn ExplainerAgent>,
     threshold_provider: Arc<dyn ThresholdProvider>,
     budget_provider: Option<Arc<dyn BudgetProvider>>,
+    learning_provider: Arc<dyn LearningContextProvider>,
     fusion_policy: RiskFusionPolicy,
     budgets: TimeBudgets,
 }
@@ -57,6 +59,7 @@ impl Orchestrator {
             explainer,
             threshold_provider: Arc::new(DefaultThresholds),
             budget_provider: None,
+            learning_provider: Arc::new(NoopLearningContextProvider),
             fusion_policy: RiskFusionPolicy,
             budgets,
         }
@@ -74,6 +77,12 @@ impl Orchestrator {
         self
     }
 
+    #[must_use]
+    pub fn with_learning_provider(mut self, provider: Arc<dyn LearningContextProvider>) -> Self {
+        self.learning_provider = provider;
+        self
+    }
+
     pub async fn analyze(&self, request: &ScanRequest) -> Result<ScanReport, HarnessError> {
         self.analyze_with_progress(request, None).await
     }
@@ -84,10 +93,11 @@ impl Orchestrator {
         request: &ScanRequest,
         progress: Option<ProgressSink>,
     ) -> Result<ScanReport, HarnessError> {
-        let budgets = self
+        let base_budgets = self
             .budget_provider
             .as_ref()
             .map_or(self.budgets, |provider| provider.time_budgets());
+        let budgets = effective_budgets_for_request(base_budgets, request);
         let pipeline_start = Instant::now();
         let pipeline_deadline = pipeline_start + budgets.total_pipeline_budget;
         let scan_id = Uuid::new_v4();
@@ -102,6 +112,10 @@ impl Orchestrator {
         );
 
         let thresholds = self.threshold_provider.thresholds_for(request.channel);
+        let learned_context = Arc::new(
+            self.learning_provider
+                .resolve_for_scan(request, &target_preview),
+        );
         // Lets the user see a provisional verdict as soon as the fast deterministic agent
         // answers, instead of waiting for slow LLM agents.
         let preview_fusion = |partial: &[AgentFinding]| {
@@ -113,6 +127,7 @@ impl Orchestrator {
             .run_specialists_parallel(
                 request,
                 &target_preview,
+                &learned_context,
                 budgets,
                 pipeline_deadline,
                 progress.as_ref(),
@@ -160,6 +175,7 @@ impl Orchestrator {
                 .run_explainer(
                     request,
                     &target_preview,
+                    &learned_context,
                     &fusion,
                     &findings,
                     budgets,
@@ -239,6 +255,12 @@ impl Orchestrator {
             "multi-agent scan pipeline finished"
         );
 
+        let applied_skills = learned_context.applied_skill_refs();
+        if !applied_skills.is_empty() {
+            let hit_ids: Vec<String> = applied_skills.iter().map(|s| s.skill_id.clone()).collect();
+            self.learning_provider.record_skill_hits(&hit_ids);
+        }
+
         Ok(ScanReport {
             schema_version: SCHEMA_VERSION.to_owned(),
             scan_id,
@@ -252,16 +274,18 @@ impl Orchestrator {
             explanation_vi: explainer_output.explanation_vi,
             reasons_vi: explainer_output.reasons_vi,
             verify_questions: explainer_output.verify_questions,
-            shareable_summary_vi: explainer_output.shareable_summary_vi,
             agent_findings: findings,
+            applied_skills,
             total_latency_ms,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_specialists_parallel(
         &self,
         request: &ScanRequest,
         target_preview: &str,
+        learned_context: &Arc<LearnedPromptContext>,
         budgets: TimeBudgets,
         pipeline_deadline: Instant,
         progress: Option<&ProgressSink>,
@@ -275,6 +299,7 @@ impl Orchestrator {
             let agent = Arc::clone(agent);
             let req_clone = Arc::clone(&shared_request);
             let preview_clone = Arc::clone(&shared_preview);
+            let learned_clone = Arc::clone(learned_context);
             let remaining = pipeline_deadline.saturating_duration_since(Instant::now());
             let budget = budgets.specialist_timeout.min(remaining);
             let sink = progress.cloned();
@@ -290,6 +315,7 @@ impl Orchestrator {
                     request: &req_clone,
                     sanitized_preview: &preview_clone,
                     deadline_remaining: budget,
+                    learning_context: Some(&learned_clone),
                 };
 
                 let result = tokio::time::timeout(budget, agent.analyze(&ctx)).await;
@@ -397,10 +423,12 @@ impl Orchestrator {
         Ok(findings)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_explainer(
         &self,
         request: &ScanRequest,
         target_preview: &str,
+        learned_context: &LearnedPromptContext,
         fusion: &FusionOutcome,
         findings: &[AgentFinding],
         budgets: TimeBudgets,
@@ -424,6 +452,7 @@ impl Orchestrator {
             recommended_action: fusion.recommended_action,
             findings,
             deadline_remaining: budget,
+            learning_context: Some(learned_context),
         };
 
         match tokio::time::timeout(budget, self.explainer.explain(&input)).await {
@@ -469,6 +498,9 @@ enum SpecialistOutcome {
 
 /// Short, user-facing reason an agent could not run. Never includes raw provider output.
 fn failure_summary_vi(err: &HarnessError) -> String {
+    if err.is_content_filtered() {
+        return "Bộ lọc an toàn AI từ chối phân tích nội dung này.".to_owned();
+    }
     match err {
         HarnessError::Timeout(_) => "Quá thời gian phản hồi.".to_owned(),
         HarnessError::RateLimited | HarnessError::CircuitOpen => {
@@ -548,17 +580,25 @@ fn summarize_low_risk_result(
     let headline_vi = format!("{prefix} ({}/100): {target_preview}", fusion.risk_score);
 
     let mut reasons_vi = Vec::new();
-    for finding in findings {
+    for finding in findings
+        .iter()
+        .filter(|f| !f.timed_out && f.confidence > 0.0)
+    {
         let summary = finding.summary_vi.trim();
         if !summary.is_empty() && !reasons_vi.iter().any(|existing| existing == summary) {
             reasons_vi.push(summary.to_owned());
         }
     }
     if reasons_vi.is_empty() {
-        reasons_vi.push(
-            "Kết quả được tổng hợp trực tiếp từ các bộ phân tích chuyên môn do phần giải thích quá hạn phản hồi."
-                .to_owned(),
-        );
+        for finding in findings {
+            let summary = finding.summary_vi.trim();
+            if !summary.is_empty() && !reasons_vi.iter().any(|existing| existing == summary) {
+                reasons_vi.push(summary.to_owned());
+            }
+        }
+    }
+    if reasons_vi.is_empty() {
+        reasons_vi.push("Chưa phát hiện dấu hiệu rủi ro từ dữ liệu hiện có.".to_owned());
     }
     reasons_vi.truncate(4);
 
@@ -577,26 +617,17 @@ fn summarize_low_risk_result(
         }]
     };
 
-    let shareable_summary_vi = format!(
-        "[Vergil] {prefix} ({}/100) với {target_preview}: {}",
-        fusion.risk_score, reasons_vi[0]
-    );
-
     ExplainerOutput {
         headline_vi,
         explanation_vi,
         reasons_vi,
         verify_questions,
-        shareable_summary_vi,
         latency_ms,
     }
 }
 
 fn is_valid_explainer_output(out: &ExplainerOutput, risk_level: RiskLevel) -> bool {
-    if out.headline_vi.trim().is_empty()
-        || out.explanation_vi.trim().is_empty()
-        || out.shareable_summary_vi.trim().is_empty()
-    {
+    if out.headline_vi.trim().is_empty() || out.explanation_vi.trim().is_empty() {
         return false;
     }
     if risk_level != RiskLevel::Low && out.verify_questions.is_empty() {
@@ -646,4 +677,105 @@ fn record_agent_metrics(kind: AgentKind, outcome: &str, duration: Duration) {
         "outcome" => outcome.to_owned(),
     )
     .record(duration.as_secs_f64());
+}
+
+fn request_has_image(request: &ScanRequest) -> bool {
+    match &request.input {
+        shared_contract::ScanInput::Url {
+            screenshot_base64: Some(img),
+            ..
+        }
+        | shared_contract::ScanInput::Chat {
+            image_base64: Some(img),
+            ..
+        } => !img.trim().is_empty(),
+        _ => false,
+    }
+}
+
+pub(crate) fn effective_budgets_for_request(
+    base: TimeBudgets,
+    request: &ScanRequest,
+) -> TimeBudgets {
+    if request_has_image(request) && base.total_pipeline_budget >= Duration::from_secs(2) {
+        TimeBudgets {
+            specialist_timeout: base.specialist_timeout.max(Duration::from_millis(12_000)),
+            explainer_timeout: base.explainer_timeout.max(Duration::from_millis(7_000)),
+            total_pipeline_budget: base
+                .total_pipeline_budget
+                .max(Duration::from_millis(18_000)),
+            min_retry_margin: base.min_retry_margin,
+        }
+    } else {
+        base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_budgets_for_request;
+    use crate::config::TimeBudgets;
+    use shared_contract::{ScanChannel, ScanInput, ScanRequest};
+    use std::time::Duration;
+
+    #[test]
+    fn multimodal_requests_expand_vision_budget_while_text_keeps_4s_sla() {
+        let base = TimeBudgets::default();
+        let text_req = ScanRequest {
+            client_id: None,
+            channel: ScanChannel::WebUrl,
+            input: ScanInput::Url {
+                url: "https://xoso.com.vn/".to_owned(),
+                page_title: None,
+                html_snippet: None,
+                extracted_text: Some("Kết quả xổ số".to_owned()),
+                screenshot_base64: None,
+                active_remote_tools: Vec::new(),
+            },
+            client_latency_ms: None,
+        };
+        assert_eq!(effective_budgets_for_request(base, &text_req), base);
+
+        let vision_req = ScanRequest {
+            client_id: None,
+            channel: ScanChannel::WebUrl,
+            input: ScanInput::Url {
+                url: "https://xoso.com.vn/".to_owned(),
+                page_title: None,
+                html_snippet: None,
+                extracted_text: Some("Kết quả xổ số".to_owned()),
+                screenshot_base64: Some("/9j/4AAQSkZJRg==".to_owned()),
+                active_remote_tools: Vec::new(),
+            },
+            client_latency_ms: None,
+        };
+        let expanded = effective_budgets_for_request(base, &vision_req);
+        assert!(expanded.specialist_timeout >= Duration::from_millis(12_000));
+        assert!(expanded.explainer_timeout >= Duration::from_millis(7_000));
+        assert!(expanded.total_pipeline_budget >= Duration::from_millis(18_000));
+    }
+
+    #[test]
+    fn failure_summary_vi_recognizes_bedrock_content_filters() {
+        use super::failure_summary_vi;
+        use crate::error::HarnessError;
+
+        let filtered = HarnessError::Provider {
+            retryable: false,
+            message: "bedrock content_filtered (stopReason=content_filtered)".to_owned(),
+        };
+        assert_eq!(
+            failure_summary_vi(&filtered),
+            "Bộ lọc an toàn AI từ chối phân tích nội dung này."
+        );
+
+        let guardrail = HarnessError::Provider {
+            retryable: false,
+            message: "bedrock content_filtered (stopReason=guardrail_intervened)".to_owned(),
+        };
+        assert_eq!(
+            failure_summary_vi(&guardrail),
+            "Bộ lọc an toàn AI từ chối phân tích nội dung này."
+        );
+    }
 }

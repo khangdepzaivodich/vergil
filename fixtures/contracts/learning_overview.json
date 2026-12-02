@@ -1,0 +1,23 @@
+{
+  "storageMode": "LOCAL_FILES_ONLY",
+  "learningDir": "C:\\Users\\demo\\AppData\\Local\\vergil\\learning",
+  "settings": {
+    "enabled": true,
+    "approvalMode": "STAGED_APPROVAL",
+    "nudgeIntervalScans": 5,
+    "maxDistillCallsPerHour": 30,
+    "injectEpisodicPrecedent": true
+  },
+  "activeSkills": 5,
+  "totalSkills": 5,
+  "pendingProposals": 1,
+  "blockedProposals": 0,
+  "totalEpisodes": 12,
+  "totalSkillHits": 7,
+  "globalMemoryChars": 420,
+  "globalMemoryLimit": 2400,
+  "userProfileChars": 160,
+  "userProfileLimit": 1400,
+  "lastReviewAt": "2026-12-01T10:30:00Z",
+  "distillCallsLastHour": 2
+}

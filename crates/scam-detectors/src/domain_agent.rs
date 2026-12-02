@@ -1,5 +1,5 @@
 use crate::brands_vn::is_official_domain;
-use crate::cloaking::check_cloaking;
+use crate::cloaking::{check_cloaking, CloakingKind};
 use crate::lookalike::detect_lookalike;
 use agent_harness::{AgentContext, HarnessError, NoopThreatLookup, ScamAgent, ThreatLookup};
 use async_trait::async_trait;
@@ -27,7 +27,7 @@ struct CachedEnrichment {
 }
 
 /// Domain Agent (`US-10`, `US-16`, `US-22`, `US-09`): fast offline lookalike + official brand
-/// verification + community threat lookup (`ThreatLookup`), optional SSRF-guarded RDAP domain age
+/// verification + server threat lookup (`ThreatLookup`), optional SSRF-guarded RDAP domain age
 /// & live SSL/TLS certificate verification with 15-minute TTL cache, and optional cloaking check.
 pub struct DomainAgent {
     network_enrichment: bool,
@@ -76,6 +76,8 @@ impl DomainAgent {
         &self,
         raw_url: &str,
         client_text_for_cloaking: Option<&str>,
+        client_page_title: Option<&str>,
+        client_html_snippet: Option<&str>,
         deadline_remaining: Duration,
     ) -> AgentFinding {
         let Ok(parsed) = Url::parse(raw_url) else {
@@ -117,18 +119,18 @@ impl DomainAgent {
             notes.push("Kết nối chưa mã hóa HTTPS.".to_owned());
         }
 
-        if let Some(community_kind) = self.threats.lookup_host(&host_str).await {
-            match community_kind {
+        if let Some(threat_kind) = self.threats.lookup_host(&host_str).await {
+            match threat_kind {
                 ThreatListKind::Blacklist => {
                     score = score.max(88);
                     confidence = confidence.max(0.95);
-                    signals.push("COMMUNITY_BLACKLIST_MATCH".to_owned());
+                    signals.push("THREAT_BLACKLIST_MATCH".to_owned());
                     notes.push(format!(
-                        "Tên miền {host_str} đã bị cộng đồng Vergil xác nhận lừa đảo."
+                        "Tên miền {host_str} nằm trong danh sách chặn của máy chủ Vergil."
                     ));
                 }
                 ThreatListKind::Whitelist => {
-                    signals.push("COMMUNITY_WHITELIST_MATCH".to_owned());
+                    signals.push("THREAT_WHITELIST_MATCH".to_owned());
                 }
             }
         }
@@ -187,12 +189,41 @@ impl DomainAgent {
 
         if self.cloaking_enabled && deadline_remaining >= Duration::from_millis(700) {
             if let (Some(client), Some(client_text)) = (&self.http, client_text_for_cloaking) {
-                if let Some(cloak) = check_cloaking(client, raw_url, client_text).await {
-                    if cloak.suspected {
-                        score = score.max(78);
-                        confidence = confidence.max(0.85);
-                        signals.push("CLOAKING_CONTENT_MISMATCH".to_owned());
-                        notes.push(cloak.reason_vi);
+                if let Some(cloak) = check_cloaking(
+                    client,
+                    raw_url,
+                    client_text,
+                    client_page_title,
+                    client_html_snippet,
+                )
+                .await
+                {
+                    match cloak.kind {
+                        CloakingKind::None => {}
+                        CloakingKind::ClientServerMismatch => {
+                            score = score.max(22);
+                            confidence = confidence.max(0.55);
+                            signals.push("CLOAKING_CONTENT_MISMATCH".to_owned());
+                            notes.push(cloak.reason_vi);
+                        }
+                        CloakingKind::CrossDomainRedirect => {
+                            score = score.max(45);
+                            confidence = confidence.max(0.70);
+                            signals.push("CLOAKING_CROSS_DOMAIN_REDIRECT".to_owned());
+                            notes.push(cloak.reason_vi);
+                        }
+                        CloakingKind::HiddenSensitiveForm => {
+                            score = score.max(32);
+                            confidence = confidence.max(0.65);
+                            signals.push("CLOAKING_HIDDEN_SENSITIVE_FORM".to_owned());
+                            notes.push(cloak.reason_vi);
+                        }
+                        CloakingKind::DualUaDivergence => {
+                            score = score.max(76);
+                            confidence = confidence.max(0.90);
+                            signals.push("CLOAKING_DUAL_UA_EVASION".to_owned());
+                            notes.push(cloak.reason_vi);
+                        }
                     }
                 }
             }
@@ -307,10 +338,18 @@ impl ScamAgent for DomainAgent {
         match &ctx.request.input {
             ScanInput::Url {
                 url,
+                page_title,
+                html_snippet,
                 extracted_text,
                 ..
             } => Ok(self
-                .evaluate_url(url, extracted_text.as_deref(), ctx.deadline_remaining)
+                .evaluate_url(
+                    url,
+                    extracted_text.as_deref(),
+                    page_title.as_deref(),
+                    html_snippet.as_deref(),
+                    ctx.deadline_remaining,
+                )
                 .await),
             ScanInput::Chat { extracted_urls, .. } | ScanInput::File { extracted_urls, .. } => {
                 if extracted_urls.is_empty() {
@@ -327,7 +366,9 @@ impl ScamAgent for DomainAgent {
 
                 let mut worst: Option<AgentFinding> = None;
                 for url in extracted_urls.iter().take(5) {
-                    let finding = self.evaluate_url(url, None, ctx.deadline_remaining).await;
+                    let finding = self
+                        .evaluate_url(url, None, None, None, ctx.deadline_remaining)
+                        .await;
                     let replace = worst.as_ref().is_none_or(|prev| finding.score > prev.score);
                     if replace {
                         worst = Some(finding);

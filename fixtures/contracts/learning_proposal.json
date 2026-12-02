@@ -1,0 +1,19 @@
+{
+  "proposalId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "triggerSource": "FEEDBACK",
+  "kind": "CREATE_SKILL",
+  "status": "PENDING_REVIEW",
+  "impactLevel": "LOW",
+  "scope": "GLOBAL",
+  "targetKey": "vn-fake-evn-zalo-apk",
+  "titleVi": "Thêm kỹ năng nhận diện giả danh EVN dụ cài app APK qua Zalo",
+  "rationaleVi": "Phát hiện 2 ca lừa đảo giả danh nhân viên điện lực báo cắt điện trong 2 giờ.",
+  "diffPreview": "--- /dev/null\n+++ skills/vn-fake-evn-zalo-apk/SKILL.md\n+Nhận diện chiêu trò báo nợ tiền điện gấp và gửi link tải file .apk.",
+  "securityReport": {
+    "passed": true,
+    "riskGrade": "LOW",
+    "findings": []
+  },
+  "sourceScanId": "550e8400-e29b-41d4-a716-446655440000",
+  "createdAt": "2026-12-01T10:32:00Z"
+}

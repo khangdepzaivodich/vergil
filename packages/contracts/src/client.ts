@@ -8,12 +8,29 @@ import {
   CliLoginResponseSchema,
   ConnectCliProviderRequestSchema,
   ConnectCliProviderResponseSchema,
+  DeleteSkillResponseSchema,
+  EpisodeSearchResponseSchema,
   FeedbackRequestSchema,
   FeedbackResponseSchema,
   HealthResponseSchema,
+  LearningMemoriesResponseSchema,
+  LearningMemoryViewSchema,
+  LearningOverviewResponseSchema,
+  LearningProposalViewSchema,
+  LearningSettingsSchema,
+  LearningSkillDetailSchema,
+  LearningSkillSummarySchema,
+  LearningTimelineEventSchema,
+  ListProviderModelsRequestSchema,
+  ListProviderModelsResponseSchema,
+  ManualFileScanResultSchema,
+  ManualTeachRequestSchema,
+  ManualTeachResponseSchema,
   MonthlyStatsSchema,
+  ProposalDecisionRequestSchema,
   ProtectionStatusSchema,
   ProviderSettingsResponseSchema,
+  RollbackResponseSchema,
   ScanReportPageSchema,
   ScanReportSchema,
   ScanRequestSchema,
@@ -21,9 +38,14 @@ import {
   TestProviderRequestSchema,
   TestProviderResponseSchema,
   ThreatListPageSchema,
+  TrashFileResultSchema,
   TriageRequestSchema,
   TriageResponseSchema,
+  TriggerReviewResponseSchema,
+  UpdateLearningSettingsRequestSchema,
+  UpdateMemoryRequestSchema,
   UpdateProviderSettingsRequestSchema,
+  UpdateSkillRequestSchema,
   type ActiveBrowserSnapshot,
   type AlertUserAction,
   type BrowserActivityEvent,
@@ -31,14 +53,33 @@ import {
   type CliLoginResponse,
   type ConnectCliProviderRequest,
   type ConnectCliProviderResponse,
+  type DeleteSkillResponse,
   type EntryPoint,
+  type EpisodeSearchResponse,
   type FeedbackRequestInput,
   type FeedbackResponse,
   type HealthResponse,
+  type LearningMemoriesResponse,
+  type LearningMemoryView,
+  type LearningOverviewResponse,
+  type LearningProposalView,
+  type LearningSettings,
+  type LearningSkillDetail,
+  type LearningSkillSummary,
+  type LearningTimelineEvent,
+  type ListProviderModelsRequest,
+  type ListProviderModelsResponse,
+  type ManualFileScanResult,
+  type ManualTeachRequest,
+  type ManualTeachResponse,
+  type MemoryKind,
   type MonthlyStats,
+  type ProposalDecisionRequest,
+  type ProposalStatus,
   type ProtectionMode,
   type ProtectionStatus,
   type ProviderSettingsResponse,
+  type RollbackResponse,
   type ScanHistoryQuery,
   type ScanReport,
   type ScanReportPage,
@@ -48,9 +89,14 @@ import {
   type TestProviderResponse,
   type ThreatListPage,
   type ThreatSyncQuery,
+  type TrashFileResult,
   type TriageRequest,
   type TriageResponse,
+  type TriggerReviewResponse,
+  type UpdateLearningSettingsRequest,
+  type UpdateMemoryRequest,
   type UpdateProviderSettingsRequest,
+  type UpdateSkillRequest,
 } from "./schemas.js";
 
 export type RuntimeKind = "TAURI_DESKTOP" | "WEB_HTTP";
@@ -86,8 +132,63 @@ export interface VergilClient {
     input?: TestProviderRequest,
     signal?: AbortSignal,
   ): Promise<TestProviderResponse>;
+  listProviderModels(
+    input: ListProviderModelsRequest,
+    signal?: AbortSignal,
+  ): Promise<ListProviderModelsResponse>;
   triageUrl(input: TriageRequest, signal?: AbortSignal): Promise<TriageResponse>;
   testLayaConnection(signal?: AbortSignal): Promise<TestLayaResponse>;
+  getLearningOverview(signal?: AbortSignal): Promise<LearningOverviewResponse>;
+  updateLearningSettings(
+    input: UpdateLearningSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSettings>;
+  listLearningSkills(signal?: AbortSignal): Promise<LearningSkillSummary[]>;
+  getLearningSkill(slug: string, signal?: AbortSignal): Promise<LearningSkillDetail>;
+  updateLearningSkill(
+    slug: string,
+    input: UpdateSkillRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSkillDetail>;
+  deleteLearningSkill(slug: string, signal?: AbortSignal): Promise<DeleteSkillResponse>;
+  getLearningMemories(signal?: AbortSignal): Promise<LearningMemoriesResponse>;
+  updateLearningMemory(
+    kind: MemoryKind,
+    input: UpdateMemoryRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningMemoryView>;
+  listLearningProposals(
+    status?: ProposalStatus,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView[]>;
+  approveLearningProposal(
+    proposalId: string,
+    input?: ProposalDecisionRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView>;
+  rejectLearningProposal(
+    proposalId: string,
+    input?: ProposalDecisionRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView>;
+  rollbackLearningRevision(
+    revisionId: string,
+    signal?: AbortSignal,
+  ): Promise<RollbackResponse>;
+  teachVergil(
+    input: ManualTeachRequest,
+    signal?: AbortSignal,
+  ): Promise<ManualTeachResponse>;
+  triggerLearningReview(signal?: AbortSignal): Promise<TriggerReviewResponse>;
+  listLearningTimeline(
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<LearningTimelineEvent[]>;
+  searchLearningEpisodes(
+    query: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<EpisodeSearchResponse>;
 }
 
 export interface DesktopControlClient extends VergilClient {
@@ -99,6 +200,13 @@ export interface DesktopControlClient extends VergilClient {
   getLocalScanImage(scanId: string): Promise<string | null>;
   getActiveBrowser(): Promise<ActiveBrowserSnapshot | null>;
   getRecentActivity(): Promise<BrowserActivityEvent[]>;
+  scanLocalFilePath(path: string, note?: string): Promise<ManualFileScanResult>;
+  scanManualImage(
+    imageBase64: string,
+    fileName?: string,
+    note?: string,
+  ): Promise<ScanReport>;
+  trashLocalFile(path: string, confirmed: boolean): Promise<TrashFileResult>;
 }
 
 export interface HttpVergilClientOptions {
@@ -289,6 +397,22 @@ export class HttpVergilClient implements VergilClient {
     });
   }
 
+  public async listProviderModels(
+    input: ListProviderModelsRequest,
+    signal?: AbortSignal,
+  ): Promise<ListProviderModelsResponse> {
+    const validated = ListProviderModelsRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/providers/models",
+      body: validated,
+      schema: ListProviderModelsResponseSchema,
+      idempotent: true,
+      timeoutMs: Math.max(this.timeoutMs, 15_000),
+      signal,
+    });
+  }
+
   public async triageUrl(
     input: TriageRequest,
     signal?: AbortSignal,
@@ -316,8 +440,236 @@ export class HttpVergilClient implements VergilClient {
     });
   }
 
+  public async getLearningOverview(
+    signal?: AbortSignal,
+  ): Promise<LearningOverviewResponse> {
+    return this.request({
+      method: "GET",
+      path: "/api/v1/learning/overview",
+      schema: LearningOverviewResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async updateLearningSettings(
+    input: UpdateLearningSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSettings> {
+    const validated = UpdateLearningSettingsRequestSchema.parse(input);
+    return this.request({
+      method: "PUT",
+      path: "/api/v1/learning/settings",
+      body: validated,
+      schema: LearningSettingsSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async listLearningSkills(
+    signal?: AbortSignal,
+  ): Promise<LearningSkillSummary[]> {
+    return this.request({
+      method: "GET",
+      path: "/api/v1/learning/skills",
+      schema: LearningSkillSummarySchema.array(),
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async getLearningSkill(
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<LearningSkillDetail> {
+    return this.request({
+      method: "GET",
+      path: `/api/v1/learning/skills/${encodeURIComponent(slug)}`,
+      schema: LearningSkillDetailSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async updateLearningSkill(
+    slug: string,
+    input: UpdateSkillRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSkillDetail> {
+    const validated = UpdateSkillRequestSchema.parse(input);
+    return this.request({
+      method: "PUT",
+      path: `/api/v1/learning/skills/${encodeURIComponent(slug)}`,
+      body: validated,
+      schema: LearningSkillDetailSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async deleteLearningSkill(
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<DeleteSkillResponse> {
+    return this.request({
+      method: "DELETE",
+      path: `/api/v1/learning/skills/${encodeURIComponent(slug)}`,
+      schema: DeleteSkillResponseSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
+  public async getLearningMemories(
+    signal?: AbortSignal,
+  ): Promise<LearningMemoriesResponse> {
+    return this.request({
+      method: "GET",
+      path: "/api/v1/learning/memory",
+      schema: LearningMemoriesResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async updateLearningMemory(
+    kind: MemoryKind,
+    input: UpdateMemoryRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningMemoryView> {
+    const validated = UpdateMemoryRequestSchema.parse(input);
+    return this.request({
+      method: "PUT",
+      path: `/api/v1/learning/memory/${encodeURIComponent(kind)}`,
+      body: validated,
+      schema: LearningMemoryViewSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async listLearningProposals(
+    status?: ProposalStatus,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView[]> {
+    const qs = status ? buildQueryString({ status }) : "";
+    return this.request({
+      method: "GET",
+      path: `/api/v1/learning/proposals${qs}`,
+      schema: LearningProposalViewSchema.array(),
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async approveLearningProposal(
+    proposalId: string,
+    input: ProposalDecisionRequest = {},
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView> {
+    const validated = ProposalDecisionRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: `/api/v1/learning/proposals/${encodeURIComponent(proposalId)}/approve`,
+      body: validated,
+      schema: LearningProposalViewSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
+  public async rejectLearningProposal(
+    proposalId: string,
+    input: ProposalDecisionRequest = {},
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView> {
+    const validated = ProposalDecisionRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: `/api/v1/learning/proposals/${encodeURIComponent(proposalId)}/reject`,
+      body: validated,
+      schema: LearningProposalViewSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
+  public async rollbackLearningRevision(
+    revisionId: string,
+    signal?: AbortSignal,
+  ): Promise<RollbackResponse> {
+    return this.request({
+      method: "POST",
+      path: `/api/v1/learning/revisions/${encodeURIComponent(revisionId)}/rollback`,
+      body: {},
+      schema: RollbackResponseSchema,
+      idempotent: false,
+      signal,
+    });
+  }
+
+  public async teachVergil(
+    input: ManualTeachRequest,
+    signal?: AbortSignal,
+  ): Promise<ManualTeachResponse> {
+    const validated = ManualTeachRequestSchema.parse(input);
+    return this.request({
+      method: "POST",
+      path: "/api/v1/learning/teach",
+      body: validated,
+      schema: ManualTeachResponseSchema,
+      idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 30_000),
+      signal,
+    });
+  }
+
+  public async triggerLearningReview(
+    signal?: AbortSignal,
+  ): Promise<TriggerReviewResponse> {
+    return this.request({
+      method: "POST",
+      path: "/api/v1/learning/review",
+      body: {},
+      schema: TriggerReviewResponseSchema,
+      idempotent: false,
+      timeoutMs: Math.max(this.timeoutMs, 30_000),
+      signal,
+    });
+  }
+
+  public async listLearningTimeline(
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<LearningTimelineEvent[]> {
+    const qs = limit !== undefined ? buildQueryString({ limit }) : "";
+    return this.request({
+      method: "GET",
+      path: `/api/v1/learning/timeline${qs}`,
+      schema: LearningTimelineEventSchema.array(),
+      idempotent: true,
+      signal,
+    });
+  }
+
+  public async searchLearningEpisodes(
+    query: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<EpisodeSearchResponse> {
+    const qs = buildQueryString({ q: query, limit });
+    return this.request({
+      method: "GET",
+      path: `/api/v1/learning/episodes/search${qs}`,
+      schema: EpisodeSearchResponseSchema,
+      idempotent: true,
+      signal,
+    });
+  }
+
   private async request<TSchema extends z.ZodType>(params: {
-    method: "GET" | "POST" | "PUT";
+    method: "GET" | "POST" | "PUT" | "DELETE";
     path: string;
     body?: unknown;
     extraHeaders?: Record<string, string>;
@@ -522,6 +874,13 @@ export class TauriVergilClient implements DesktopControlClient {
     return this.httpFallback.testProviderConnection(input, signal);
   }
 
+  public listProviderModels(
+    input: ListProviderModelsRequest,
+    signal?: AbortSignal,
+  ): Promise<ListProviderModelsResponse> {
+    return this.httpFallback.listProviderModels(input, signal);
+  }
+
   public triageUrl(
     input: TriageRequest,
     signal?: AbortSignal,
@@ -531,6 +890,119 @@ export class TauriVergilClient implements DesktopControlClient {
 
   public testLayaConnection(signal?: AbortSignal): Promise<TestLayaResponse> {
     return this.httpFallback.testLayaConnection(signal);
+  }
+
+  public getLearningOverview(
+    signal?: AbortSignal,
+  ): Promise<LearningOverviewResponse> {
+    return this.httpFallback.getLearningOverview(signal);
+  }
+
+  public updateLearningSettings(
+    input: UpdateLearningSettingsRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSettings> {
+    return this.httpFallback.updateLearningSettings(input, signal);
+  }
+
+  public listLearningSkills(
+    signal?: AbortSignal,
+  ): Promise<LearningSkillSummary[]> {
+    return this.httpFallback.listLearningSkills(signal);
+  }
+
+  public getLearningSkill(
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<LearningSkillDetail> {
+    return this.httpFallback.getLearningSkill(slug, signal);
+  }
+
+  public updateLearningSkill(
+    slug: string,
+    input: UpdateSkillRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningSkillDetail> {
+    return this.httpFallback.updateLearningSkill(slug, input, signal);
+  }
+
+  public deleteLearningSkill(
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<DeleteSkillResponse> {
+    return this.httpFallback.deleteLearningSkill(slug, signal);
+  }
+
+  public getLearningMemories(
+    signal?: AbortSignal,
+  ): Promise<LearningMemoriesResponse> {
+    return this.httpFallback.getLearningMemories(signal);
+  }
+
+  public updateLearningMemory(
+    kind: MemoryKind,
+    input: UpdateMemoryRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningMemoryView> {
+    return this.httpFallback.updateLearningMemory(kind, input, signal);
+  }
+
+  public listLearningProposals(
+    status?: ProposalStatus,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView[]> {
+    return this.httpFallback.listLearningProposals(status, signal);
+  }
+
+  public approveLearningProposal(
+    proposalId: string,
+    input?: ProposalDecisionRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView> {
+    return this.httpFallback.approveLearningProposal(proposalId, input, signal);
+  }
+
+  public rejectLearningProposal(
+    proposalId: string,
+    input?: ProposalDecisionRequest,
+    signal?: AbortSignal,
+  ): Promise<LearningProposalView> {
+    return this.httpFallback.rejectLearningProposal(proposalId, input, signal);
+  }
+
+  public rollbackLearningRevision(
+    revisionId: string,
+    signal?: AbortSignal,
+  ): Promise<RollbackResponse> {
+    return this.httpFallback.rollbackLearningRevision(revisionId, signal);
+  }
+
+  public teachVergil(
+    input: ManualTeachRequest,
+    signal?: AbortSignal,
+  ): Promise<ManualTeachResponse> {
+    return this.httpFallback.teachVergil(input, signal);
+  }
+
+  public triggerLearningReview(
+    signal?: AbortSignal,
+  ): Promise<TriggerReviewResponse> {
+    return this.httpFallback.triggerLearningReview(signal);
+  }
+
+  public listLearningTimeline(
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<LearningTimelineEvent[]> {
+    return this.httpFallback.listLearningTimeline(limit, signal);
+  }
+
+  public searchLearningEpisodes(
+    query: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<EpisodeSearchResponse> {
+    return this.httpFallback.searchLearningEpisodes(query, limit, signal);
   }
 
   public async getProtectionStatus(): Promise<ProtectionStatus> {
@@ -578,6 +1050,41 @@ export class TauriVergilClient implements DesktopControlClient {
   public async getRecentActivity(): Promise<BrowserActivityEvent[]> {
     const raw = await this.invoke<unknown>("get_recent_activity");
     return BrowserActivityEventSchema.array().parse(raw);
+  }
+
+  public async scanLocalFilePath(
+    path: string,
+    note?: string,
+  ): Promise<ManualFileScanResult> {
+    const raw = await this.invoke<unknown>("scan_local_file_path", {
+      path,
+      note: note ?? null,
+    });
+    return ManualFileScanResultSchema.parse(raw);
+  }
+
+  public async scanManualImage(
+    imageBase64: string,
+    fileName?: string,
+    note?: string,
+  ): Promise<ScanReport> {
+    const raw = await this.invoke<unknown>("scan_manual_image_bytes", {
+      imageBase64,
+      fileName: fileName ?? null,
+      note: note ?? null,
+    });
+    return ScanReportSchema.parse(raw);
+  }
+
+  public async trashLocalFile(
+    path: string,
+    confirmed: boolean,
+  ): Promise<TrashFileResult> {
+    const raw = await this.invoke<unknown>("trash_local_file", {
+      path,
+      confirmed,
+    });
+    return TrashFileResultSchema.parse(raw);
   }
 }
 

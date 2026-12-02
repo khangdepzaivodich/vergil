@@ -23,10 +23,12 @@ pub fn wrap_untrusted(label: &str, raw: &str) -> String {
     format!("<untrusted_data source=\"{tag_label}\">\n{neutralized}\n</untrusted_data>")
 }
 
-/// Extracts a JSON object from model output, tolerating markdown ```json fences or brief prose
-/// around a single top-level JSON object, and rejects non-object payloads.
+/// Extracts a JSON object from model output, tolerating `<think>` reasoning tags, markdown
+/// ```json fences, or brief prose around a single top-level JSON object, and rejects non-object
+/// payloads.
 pub fn extract_json_value(raw: &str) -> Result<serde_json::Value, HarnessError> {
-    let trimmed = raw.trim();
+    let cleaned = strip_reasoning_blocks(raw);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Err(HarnessError::InvalidJson("empty model response".to_owned()));
     }
@@ -35,16 +37,12 @@ pub fn extract_json_value(raw: &str) -> Result<serde_json::Value, HarnessError> 
         return ensure_json_object(val);
     }
 
-    if let Some(fenced) = extract_fenced_block(trimmed) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(fenced) {
-            return ensure_json_object(val);
-        }
+    if let Some(val) = extract_from_fenced_blocks(trimmed) {
+        return Ok(val);
     }
 
-    if let Some(slice) = extract_balanced_braces(trimmed) {
-        let val = serde_json::from_str::<serde_json::Value>(slice)
-            .map_err(|err| HarnessError::InvalidJson(err.to_string()))?;
-        return ensure_json_object(val);
+    if let Some(val) = extract_from_balanced_candidates(trimmed) {
+        return Ok(val);
     }
 
     Err(HarnessError::InvalidJson(
@@ -90,13 +88,70 @@ fn ensure_json_object(val: serde_json::Value) -> Result<serde_json::Value, Harne
     }
 }
 
-fn extract_fenced_block(input: &str) -> Option<&str> {
-    let start_fence = input.find("```")?;
-    let after_fence = &input[start_fence + 3..];
-    let newline_idx = after_fence.find('\n')?;
-    let body = &after_fence[newline_idx + 1..];
-    let end_fence = body.find("```")?;
-    Some(body[..end_fence].trim())
+fn strip_reasoning_blocks(input: &str) -> String {
+    let mut current = input.to_owned();
+    for (open_tag, close_tag) in [("<thinking>", "</thinking>"), ("<think>", "</think>")] {
+        current = strip_tag_pair(&current, open_tag, close_tag);
+    }
+    current
+}
+
+fn strip_tag_pair(input: &str, open_tag: &str, close_tag: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel_start) = lower[cursor..].find(open_tag) {
+        let abs_start = cursor + rel_start;
+        let body_start = abs_start + open_tag.len();
+        if let Some(rel_end) = lower[body_start..].find(close_tag) {
+            out.push_str(&input[cursor..abs_start]);
+            cursor = body_start + rel_end + close_tag.len();
+        } else {
+            break;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn extract_from_fenced_blocks(input: &str) -> Option<serde_json::Value> {
+    let mut cursor = 0;
+    while let Some(rel_start) = input[cursor..].find("```") {
+        let fence_start = cursor + rel_start + 3;
+        let after_fence = &input[fence_start..];
+        let Some(newline_idx) = after_fence.find('\n') else {
+            break;
+        };
+        let body = &after_fence[newline_idx + 1..];
+        let Some(end_fence) = body.find("```") else {
+            break;
+        };
+        let candidate = body[..end_fence].trim();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate) {
+            if val.is_object() {
+                return Some(val);
+            }
+        }
+        cursor = fence_start + newline_idx + 1 + end_fence + 3;
+    }
+    None
+}
+
+fn extract_from_balanced_candidates(input: &str) -> Option<serde_json::Value> {
+    let mut search_from = 0;
+    while let Some(rel_open) = input[search_from..].find('{') {
+        let start = search_from + rel_open;
+        if let Some(slice) = extract_balanced_braces(&input[start..]) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(slice) {
+                if val.is_object() {
+                    return Some(val);
+                }
+            }
+        }
+        search_from = start + 1;
+    }
+    None
 }
 
 fn extract_balanced_braces(input: &str) -> Option<&str> {
@@ -156,5 +211,27 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
         format!("{collected}...")
     } else {
         collected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_json_value;
+
+    #[test]
+    fn extract_json_strips_reasoning_tags_and_handles_multiple_blocks() -> Result<(), String> {
+        let with_think = "<think>analyze URL and {not json} inside reasoning</think>\n{\"score\": 88, \"summaryVi\": \"Nguy hiểm\"}";
+        let val = extract_json_value(with_think).map_err(|e| e.to_string())?;
+        assert_eq!(val["score"], 88);
+
+        let with_thinking_upper =
+            "<THINKING>check</THINKING>\n```text\nnotes\n```\n```json\n{\"ok\": true}\n```";
+        let val2 = extract_json_value(with_thinking_upper).map_err(|e| e.to_string())?;
+        assert_eq!(val2["ok"], true);
+
+        let with_leading_braces = "Placeholder {id} before payload: {\"ok\": true, \"score\": 10}";
+        let val3 = extract_json_value(with_leading_braces).map_err(|e| e.to_string())?;
+        assert_eq!(val3["score"], 10);
+        Ok(())
     }
 }

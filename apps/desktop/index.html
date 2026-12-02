@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vergil</title>
+  </head>
+  <body class="bg-white text-zinc-900 antialiased selection:bg-zinc-900 selection:text-white">
+    <div id="root"></div>
+    <script>
+      if (
+        window.location.hash.startsWith("#/snip-intro") ||
+        window.location.hash.startsWith("#/snip") ||
+        window.location.hash.startsWith("#/overlay")
+      ) {
+        document.documentElement.style.backgroundColor = "transparent";
+        document.body.classList.remove("bg-white", "text-zinc-900");
+        document.body.style.backgroundColor = "transparent";
+        document.body.style.margin = "0";
+        if (!window.location.hash.startsWith("#/overlay")) {
+          document.body.style.color = "#f8fafc";
+        }
+      }
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

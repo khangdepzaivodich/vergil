@@ -1,6 +1,7 @@
 pub mod browser_watcher;
 pub mod clipboard_watcher;
 pub mod commands;
+pub mod embedded_backend;
 pub mod file_guard;
 pub mod local_store;
 pub mod prefilter;
@@ -8,6 +9,7 @@ pub mod qr_decoder;
 pub mod scan_client;
 pub mod snip_capture;
 pub mod tray;
+pub mod uia_elements;
 pub mod window_manager;
 
 use browser_watcher::spawn_browser_watcher;
@@ -15,8 +17,9 @@ use commands::{
     dismiss_scan_error, get_active_browser, get_local_scan_image, get_monthly_stats,
     get_pending_alert, get_pending_alert_queue_info, get_pending_scan_error, get_protection_status,
     get_recent_activity, list_local_history, move_alert_file_to_trash, open_providers_window,
-    resolve_alert, set_protection_enabled, set_protection_mode, show_main_window, submit_feedback,
-    trigger_manual_scan, DesktopRuntimeState,
+    resolve_alert, scan_local_file_path, scan_manual_image_bytes, set_protection_enabled,
+    set_protection_mode, show_main_window, submit_feedback, trash_local_file, trigger_manual_scan,
+    DesktopRuntimeState,
 };
 use snip_capture::{
     cancel_snip_capture, complete_snip_capture, get_snip_preview, get_snip_shortcut,
@@ -152,11 +155,15 @@ fn set_start_with_windows(enabled: bool) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime_state = Arc::new(DesktopRuntimeState::default());
+    let backend_url_for_embed = runtime_state.backend_base_url().to_owned();
     let watcher_state = Arc::clone(&runtime_state);
     let file_guard_state = Arc::clone(&runtime_state);
     let clipboard_state = Arc::clone(&runtime_state);
     let sync_state = Arc::clone(&runtime_state);
     let tray_state = Arc::clone(&runtime_state);
+    let embedded_guard = Arc::new(embedded_backend::EmbeddedBackendGuard::default());
+    let embedded_guard_setup = Arc::clone(&embedded_guard);
+    let embedded_guard_exit = Arc::clone(&embedded_guard);
     let snip_state = Arc::new(SnipState::default());
 
     let is_quitting = std::sync::atomic::AtomicBool::new(false);
@@ -181,7 +188,9 @@ pub fn run() {
         .manage(runtime_state)
         .manage(snip_state)
         .manage(close_to_tray)
+        .manage(embedded_guard)
         .setup(move |app| {
+            embedded_guard_setup.store(embedded_backend::spawn_if_needed(&backend_url_for_embed));
             spawn_browser_watcher(app.handle().clone(), watcher_state);
             file_guard::spawn_file_guard(app.handle().clone(), file_guard_state);
             clipboard_watcher::spawn_clipboard_watcher(app.handle().clone(), clipboard_state);
@@ -237,6 +246,9 @@ pub fn run() {
             show_main_window,
             list_local_history,
             submit_feedback,
+            scan_local_file_path,
+            scan_manual_image_bytes,
+            trash_local_file,
             get_monthly_stats,
             get_local_scan_image,
             start_manual_snip,
@@ -254,7 +266,16 @@ pub fn run() {
             set_start_with_windows,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        eprintln!("Failed to start Vergil desktop application: {err}");
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => {
+            app.run(move |_app_handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    embedded_guard_exit.shutdown();
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to start Vergil desktop application: {err}");
+        }
     }
 }

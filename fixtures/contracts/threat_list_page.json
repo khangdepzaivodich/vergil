@@ -5,7 +5,7 @@
       "listKind": "BLACKLIST",
       "indicatorType": "DOMAIN",
       "indicatorValue": "momo-vn.com",
-      "reasonVi": "Tên miền giả mạo ví MoMo được cộng đồng xác nhận",
+      "reasonVi": "Tên miền giả mạo ví MoMo thuộc danh sách chặn Vergil",
       "confidence": 0.98,
       "updatedAt": "2026-11-23T04:10:00Z",
       "isActive": true

@@ -11,9 +11,10 @@
     "lint": "pnpm -r --if-present lint",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
+    "test:all": "powershell -ExecutionPolicy Bypass -File scripts/test.ps1",
     "test:coverage": "pnpm --filter @vergil/contracts test:coverage",
-    "build:web": "pnpm --filter @vergil/web build",
-    "dev:web": "pnpm --filter @vergil/web dev",
+    "build:ui": "pnpm --filter @vergil/desktop build",
+    "build:exe": "powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "dev:desktop": "pnpm --filter @vergil/desktop tauri dev",
     "dev:all": "powershell -ExecutionPolicy Bypass -File scripts/dev.ps1",
     "audit:js": "pnpm audit --audit-level=high"

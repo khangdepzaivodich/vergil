@@ -10,7 +10,7 @@ Triển khai 4 agent phát hiện lừa đảo chuyên biệt cho bối cảnh V
 1. **Domain Agent (`US-10`, `US-16`, `US-22`, sau MVP `US-09`):** Phân tích URL, phát hiện tên miền giả mạo (lookalike/homograph/punycode/subdomain spoofing) đối chiếu bộ thương hiệu Việt Nam trọng yếu, đối chiếu danh sách đen/trắng cộng đồng (`ThreatLookup`), kiểm tra tuổi domain (RDAP kèm cache TTL 15 phút), kiểm tra chứng chỉ TLS/SSL trực tiếp (`TLS_CERTIFICATE_INVALID` khi `network_enrichment` bật), và phát hiện cloaking (V1.1).
 2. **Content & Chat Agent (`US-11`, `US-17`):** Phân tích ngôn ngữ thao túng tâm lý tiếng Việt bằng `LlmProvider` thật (tuyệt đối không giả lập bằng regex hardcode) trên **cả 3 nguồn**: nội dung trang web (`URL.pageTitle`, `URL.extractedText`), tin nhắn Zalo/WhatsApp (`CHAT.text`, `CHAT.sourceApp`), và văn bản trích từ file PDF (`FILE.extractedPdfText`), kèm tín hiệu ngữ cảnh có cấu trúc (`FILE.isDoubleExtension`, `URL.activeRemoteTools`). Mọi văn bản đều đi qua `redact_sensitive_text` để che mã OTP, số thẻ, token nhạy cảm trước khi gọi LLM và không bao giờ lưu văn bản thô vào PostgreSQL.
 3. **Form/Visual Agent (`US-12`, `US-18`):** Phát hiện form thu thập OTP/mật khẩu/số thẻ nguy hiểm từ `htmlSnippet` và phát hiện giao diện/biên lai chuyển khoản (bill) giả mạo ngân hàng/MoMo/Shopee từ ảnh chụp web (`screenshotBase64`) hoặc ảnh chụp khung chat (`imageBase64`) bằng Vision model qua `LlmProvider`.
-4. **Explainer Agent (`US-19`):** Tổng hợp bằng chứng từ 3 agent trên bằng `LlmProvider`, viết cảnh báo tiếng Việt dễ hiểu cho người dùng phổ thông (`headlineVi`, `explanationVi`, `reasonsVi`), tạo `shareableSummaryVi` sẵn sàng cho nút hỏi người thân (`US-05`), và sinh **1–2 câu hỏi kiểm chứng nhanh** (`verifyQuestions`) gắn sát kịch bản đang gặp. Khi provider chưa cấu hình/lỗi/timeout, trả lỗi trung thực qua `HarnessError` (`503`/`504`), không bịa câu giải thích fallback giả.
+4. **Explainer Agent (`US-19`):** Tổng hợp bằng chứng từ 3 agent trên bằng `LlmProvider`, viết cảnh báo tiếng Việt dễ hiểu cho người dùng phổ thông (`headlineVi`, `explanationVi`, `reasonsVi`), và sinh **1–2 câu hỏi kiểm chứng nhanh** (`verifyQuestions`) gắn sát kịch bản đang gặp. Khi provider chưa cấu hình/lỗi/timeout, trả lỗi trung thực qua `HarnessError` (`503`/`504`), không bịa câu giải thích fallback giả.
 
 ## Tech Stack
 
@@ -52,7 +52,7 @@ crates/scam-detectors/
     ├── domain_agent_tests.rs     # DomainAgent + mock RDAP/SSL + cache + timeout
     ├── content_chat_tests.rs     # Kịch bản lừa đảo VN: OTP, công an, hoàn thuế, cài APK, và tin nhắn bình thường
     ├── form_visual_tests.rs      # HTML OTP form trên domain lạ vs chính thức + ảnh chụp Vision mock
-    └── explainer_tests.rs        # Đảm bảo luôn sinh 1–2 verifyQuestions + shareableSummaryVi
+    └── explainer_tests.rs        # Đảm bảo luôn sinh 1–2 verifyQuestions
 ```
 
 ## Detection Rules & Agent Specifications
@@ -96,7 +96,6 @@ crates/scam-detectors/
   - `explanationVi` (`<= 400` ký tự)
   - `reasonsVi` (`1..=4` gạch đầu dòng ngắn gọn)
   - `verifyQuestions` (`1..=2` câu hỏi thực tế kèm `safeAnswerHintVi` khi `riskLevel >= MEDIUM`)
-  - `shareableSummaryVi`: bản tóm tắt không chứa PII sẵn sàng để người dùng bấm copy gửi Zalo hỏi người thân (`US-05`).
 - Validate cấu trúc đầu ra và propagate lỗi trung thực khi provider lỗi/timeout, tuyệt đối không dùng câu giải thích fallback hardcode.
 
 ## Code Style
@@ -137,7 +136,7 @@ pub fn detect_lookalike(host: &str) -> Option<LookalikeMatch> {
 
 1. `detect_lookalike` nhận diện đúng `momo-vn.com`, homograph punycode, subdomain giả mạo và không báo nhầm cho toàn bộ danh sách domain chính thức trong `brands_vn.rs`.
 2. Cả 4 agent (`Domain`, `Content/Chat`, `Form/Visual`, `Explainer`) chạy song song qua `agent-harness` và trả `ScanReport` đầy đủ tại `POST /api/v1/scans` trong `< 4s`.
-3. Mỗi cảnh báo rủi ro `MEDIUM`/`HIGH`/`CRITICAL` luôn có `1..=2` câu hỏi kiểm chứng tiếng Việt và `shareableSummaryVi`.
+3. Mỗi cảnh báo rủi ro `MEDIUM`/`HIGH`/`CRITICAL` luôn có `1..=2` câu hỏi kiểm chứng tiếng Việt.
 4. `cargo clippy --workspace --all-targets -- -D warnings` và `cargo test --workspace` pass 100%.
 
 ## Out of Scope (Deferred)

@@ -5,6 +5,7 @@ members = [
   "crates/agent-harness",
   "crates/scam-detectors",
   "crates/feedback-intel",
+  "crates/self-learning",
   "crates/backend-server",
 ]
 exclude = [
@@ -34,6 +35,7 @@ shared-contract = { path = "crates/shared-contract" }
 agent-harness = { path = "crates/agent-harness" }
 scam-detectors = { path = "crates/scam-detectors" }
 feedback-intel = { path = "crates/feedback-intel" }
+self-learning = { path = "crates/self-learning" }
 
 async-trait = "0.1"
 axum = "0.8"

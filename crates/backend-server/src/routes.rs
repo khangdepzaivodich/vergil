@@ -14,14 +14,21 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use feedback_intel::IntelError;
+use self_learning::LearningError;
 use serde::Deserialize;
 use shared_contract::{
     ApiErrorCode, ChatTriageRequest, CliLoginRequest, CliLoginResponse, ConnectCliProviderRequest,
-    ConnectCliProviderResponse, DbStatus, FeedbackRequest, FeedbackResponse, FieldViolation,
-    HealthResponse, LivenessResponse, PaginatedResult, ProviderSettingsResponse, ReadinessResponse,
-    ScanHistoryQuery, ScanProgressEvent, ScanReport, ScanRequest, TestLayaResponse,
-    TestProviderRequest, TestProviderResponse, ThreatEntry, ThreatSyncQuery, TriageRequest,
-    TriageResponse, UpdateProviderSettingsRequest, SCHEMA_VERSION,
+    ConnectCliProviderResponse, DbStatus, EpisodeSearchResponse, FeedbackRequest, FeedbackResponse,
+    FieldViolation, HealthResponse, LearningMemoriesResponse, LearningMemoryView,
+    LearningOverviewResponse, LearningProposalView, LearningSettings, LearningSkillDetail,
+    LearningSkillSummary, LearningTimelineEvent, ListProviderModelsRequest,
+    ListProviderModelsResponse, LivenessResponse, ManualTeachRequest, ManualTeachResponse,
+    MemoryKind, PaginatedResult, ProposalDecisionRequest, ProposalStatus, ProviderSettingsResponse,
+    ReadinessResponse, RollbackResponse, ScanHistoryQuery, ScanProgressEvent, ScanReport,
+    ScanRequest, TestLayaResponse, TestProviderRequest, TestProviderResponse, ThreatEntry,
+    ThreatSyncQuery, TriageRequest, TriageResponse, TriggerReviewResponse,
+    UpdateLearningSettingsRequest, UpdateMemoryRequest, UpdateProviderSettingsRequest,
+    UpdateSkillRequest, SCHEMA_VERSION,
 };
 use std::time::Duration;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -56,8 +63,46 @@ pub fn build_router(state: AppState) -> Router {
             get(get_provider_settings).put(update_provider_settings),
         )
         .route("/api/v1/providers/test", post(test_provider_connection))
+        .route("/api/v1/providers/models", post(list_provider_models))
         .route("/api/v1/providers/cli/connect", post(connect_cli_provider))
         .route("/api/v1/providers/cli/login", post(start_cli_login))
+        .route("/api/v1/learning/overview", get(get_learning_overview))
+        .route(
+            "/api/v1/learning/settings",
+            axum::routing::put(update_learning_settings),
+        )
+        .route("/api/v1/learning/skills", get(list_learning_skills))
+        .route(
+            "/api/v1/learning/skills/{slug}",
+            get(get_learning_skill)
+                .put(update_learning_skill)
+                .delete(delete_learning_skill),
+        )
+        .route("/api/v1/learning/memory", get(get_learning_memories))
+        .route(
+            "/api/v1/learning/memory/{kind}",
+            axum::routing::put(update_learning_memory),
+        )
+        .route("/api/v1/learning/proposals", get(list_learning_proposals))
+        .route(
+            "/api/v1/learning/proposals/{id}/approve",
+            post(approve_learning_proposal),
+        )
+        .route(
+            "/api/v1/learning/proposals/{id}/reject",
+            post(reject_learning_proposal),
+        )
+        .route(
+            "/api/v1/learning/revisions/{id}/rollback",
+            post(rollback_learning_revision),
+        )
+        .route("/api/v1/learning/teach", post(teach_vergil))
+        .route("/api/v1/learning/review", post(trigger_learning_review))
+        .route("/api/v1/learning/timeline", get(list_learning_timeline))
+        .route(
+            "/api/v1/learning/episodes/search",
+            get(search_learning_episodes),
+        )
         .fallback(not_found_handler)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(TimeoutLayer::with_status_code(
@@ -79,7 +124,13 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
 
     CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([
             CONTENT_TYPE,
             HeaderName::from_static(HEADER_REQUEST_ID),
@@ -189,6 +240,9 @@ async fn analyze_and_store(
             .await
             .map_err(|err| map_intel_error(err, request_id))?;
     }
+    state
+        .learning_engine
+        .notify_scan_completed(payload, &report);
     Ok(report)
 }
 
@@ -302,18 +356,58 @@ async fn submit_feedback(
     }
 
     let key = idempotency_key.unwrap_or("");
-    let outcome = state
-        .intel_store
-        .submit_feedback(&payload, key)
-        .await
-        .map_err(|err| map_intel_error(err, ctx.request_id))?;
+    if state.db_pool.is_some() {
+        match state.intel_store.submit_feedback(&payload, key).await {
+            Ok(outcome) => {
+                let status = if outcome.replayed {
+                    StatusCode::OK
+                } else {
+                    let scan_opt = state
+                        .intel_store
+                        .get_scan(payload.scan_id)
+                        .await
+                        .ok()
+                        .flatten();
+                    state.learning_engine.notify_feedback_submitted(
+                        payload.scan_id,
+                        Some(outcome.response.feedback_id),
+                        payload.verdict,
+                        payload.note.clone(),
+                        payload.client_id,
+                        scan_opt.as_ref(),
+                    );
+                    StatusCode::CREATED
+                };
+                return Ok((status, Json(outcome.response)));
+            }
+            Err(IntelError::ScanNotFound) if state.learning_engine.has_episode(payload.scan_id) => {
+            }
+            Err(err) => return Err(map_intel_error(err, ctx.request_id)),
+        }
+    }
 
-    let status = if outcome.replayed {
+    let (response, replayed) = state
+        .learning_engine
+        .record_local_feedback(&payload, key)
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+
+    if !replayed {
+        state.learning_engine.notify_feedback_submitted(
+            payload.scan_id,
+            Some(response.feedback_id),
+            payload.verdict,
+            payload.note.clone(),
+            payload.client_id,
+            None,
+        );
+    }
+
+    let status = if replayed {
         StatusCode::OK
     } else {
         StatusCode::CREATED
     };
-    Ok((status, Json(outcome.response)))
+    Ok((status, Json(response)))
 }
 
 async fn list_threats(
@@ -396,6 +490,25 @@ async fn test_provider_connection(
     }
     let result = state.providers.test_connection(payload.provider).await;
     Ok(Json(result))
+}
+
+async fn list_provider_models(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<ListProviderModelsRequest>,
+) -> Result<Json<ListProviderModelsResponse>, AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime provider administration is disabled on this instance",
+            ctx.request_id,
+        ));
+    }
+    payload
+        .validate()
+        .map_err(|details| AppError::validation(ctx.request_id, details))?;
+    Ok(Json(state.providers.list_remote_models(&payload).await))
 }
 
 async fn connect_cli_provider(
@@ -487,6 +600,279 @@ async fn test_laya_connection(
     Ok(Json(state.providers.test_laya_connection().await))
 }
 
+fn require_admin_enabled(state: &AppState, request_id: Uuid) -> Result<(), AppError> {
+    if !state.config.provider_admin_enabled {
+        return Err(AppError::new(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "Runtime learning/provider administration is disabled on this instance",
+            request_id,
+        ));
+    }
+    Ok(())
+}
+
+async fn get_learning_overview(State(state): State<AppState>) -> Json<LearningOverviewResponse> {
+    Json(state.learning_engine.overview())
+}
+
+async fn update_learning_settings(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<UpdateLearningSettingsRequest>,
+) -> Result<Json<LearningSettings>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let updated = state
+        .learning_engine
+        .update_settings(&payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(updated))
+}
+
+async fn list_learning_skills(State(state): State<AppState>) -> Json<Vec<LearningSkillSummary>> {
+    Json(state.learning_engine.list_skills())
+}
+
+async fn get_learning_skill(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(slug): Path<String>,
+) -> Result<Json<LearningSkillDetail>, AppError> {
+    let detail = state
+        .learning_engine
+        .get_skill(&slug)
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(detail))
+}
+
+async fn update_learning_skill(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(slug): Path<String>,
+    ValidatedJson(payload): ValidatedJson<UpdateSkillRequest>,
+) -> Result<Json<LearningSkillDetail>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let detail = state
+        .learning_engine
+        .update_skill(&slug, &payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(detail))
+}
+
+async fn delete_learning_skill(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(slug): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let _ = state
+        .learning_engine
+        .delete_skill(&slug)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(serde_json::json!({
+        "deleted": true,
+        "skillId": slug,
+    })))
+}
+
+async fn get_learning_memories(State(state): State<AppState>) -> Json<LearningMemoriesResponse> {
+    Json(state.learning_engine.get_memories())
+}
+
+async fn update_learning_memory(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(kind_raw): Path<String>,
+    ValidatedJson(payload): ValidatedJson<UpdateMemoryRequest>,
+) -> Result<Json<LearningMemoryView>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let kind = match kind_raw.trim().to_ascii_uppercase().as_str() {
+        "GLOBAL_MEMORY" | "MEMORY.MD" => MemoryKind::GlobalMemory,
+        "USER_PROFILE" | "USER.MD" => MemoryKind::UserProfile,
+        _ => {
+            return Err(AppError::validation(
+                ctx.request_id,
+                vec![FieldViolation::new(
+                    "kind",
+                    "INVALID_MEMORY_KIND",
+                    "Memory kind must be GLOBAL_MEMORY or USER_PROFILE",
+                )],
+            ));
+        }
+    };
+    let view = state
+        .learning_engine
+        .update_memory(kind, &payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(view))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LearningProposalQuery {
+    #[serde(default)]
+    status: Option<ProposalStatus>,
+}
+
+async fn list_learning_proposals(
+    State(state): State<AppState>,
+    ValidatedQuery(query): ValidatedQuery<LearningProposalQuery>,
+) -> Json<Vec<LearningProposalView>> {
+    Json(state.learning_engine.list_proposals(query.status))
+}
+
+async fn approve_learning_proposal(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(proposal_id): Path<Uuid>,
+    ValidatedJson(payload): ValidatedJson<ProposalDecisionRequest>,
+) -> Result<Json<LearningProposalView>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let view = state
+        .learning_engine
+        .approve_proposal(proposal_id, &payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(view))
+}
+
+async fn reject_learning_proposal(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(proposal_id): Path<Uuid>,
+    ValidatedJson(payload): ValidatedJson<ProposalDecisionRequest>,
+) -> Result<Json<LearningProposalView>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let view = state
+        .learning_engine
+        .reject_proposal(proposal_id, &payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(view))
+}
+
+async fn rollback_learning_revision(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(revision_id): Path<Uuid>,
+) -> Result<Json<RollbackResponse>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let res = state
+        .learning_engine
+        .rollback_revision(revision_id)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(res))
+}
+
+async fn teach_vergil(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedJson(payload): ValidatedJson<ManualTeachRequest>,
+) -> Result<Json<ManualTeachResponse>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let res = state
+        .learning_engine
+        .teach_manual(&payload)
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(res))
+}
+
+async fn trigger_learning_review(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<TriggerReviewResponse>, AppError> {
+    require_admin_enabled(&state, ctx.request_id)?;
+    let res = state
+        .learning_engine
+        .trigger_review_now()
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(res))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TimelineQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_learning_timeline(
+    State(state): State<AppState>,
+    ValidatedQuery(query): ValidatedQuery<TimelineQuery>,
+) -> Json<Vec<LearningTimelineEvent>> {
+    Json(
+        state
+            .learning_engine
+            .list_timeline(query.limit.unwrap_or(60)),
+    )
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EpisodeSearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn search_learning_episodes(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    ValidatedQuery(query): ValidatedQuery<EpisodeSearchQuery>,
+) -> Result<Json<EpisodeSearchResponse>, AppError> {
+    let res = state
+        .learning_engine
+        .search_episodes(&query.q, query.limit.unwrap_or(20))
+        .await
+        .map_err(|err| map_learning_error(err, ctx.request_id))?;
+    Ok(Json(res))
+}
+
+fn map_learning_error(err: LearningError, request_id: Uuid) -> AppError {
+    match err {
+        LearningError::NotFound(msg) => AppError::new(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            msg,
+            request_id,
+        ),
+        LearningError::Validation(details) => AppError::validation(request_id, details),
+        LearningError::SecurityBlocked(msg) => AppError::validation(
+            request_id,
+            vec![FieldViolation::new(
+                "securityGuard",
+                "SECURITY_BLOCKED",
+                msg,
+            )],
+        ),
+        LearningError::InvalidState(msg) => AppError::new(
+            StatusCode::CONFLICT,
+            ApiErrorCode::Conflict,
+            msg,
+            request_id,
+        ),
+        LearningError::IdempotencyConflict => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ApiErrorCode::IdempotencyKeyReused,
+            "Idempotency-Key was already used with a different payload",
+            request_id,
+        ),
+        LearningError::RateLimited => AppError::rate_limited(request_id, 60),
+        LearningError::Provider(harness_err) => map_harness_error(harness_err, request_id),
+        LearningError::Storage(msg) | LearningError::Database(msg) => AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorCode::InternalError,
+            format!("Learning storage error: {msg}"),
+            request_id,
+        ),
+    }
+}
+
 fn map_harness_error(err: HarnessError, request_id: Uuid) -> AppError {
     match err {
         HarnessError::Config(msg) => AppError::new(
@@ -495,10 +881,10 @@ fn map_harness_error(err: HarnessError, request_id: Uuid) -> AppError {
             format!("AI provider is not configured: {msg}"),
             request_id,
         ),
-        HarnessError::Timeout(_) => AppError::new(
+        HarnessError::Timeout(ms) => AppError::new(
             StatusCode::GATEWAY_TIMEOUT,
             ApiErrorCode::AgentTimeout,
-            "AI analysis exceeded time budget",
+            format!("AI analysis exceeded time budget ({ms}ms)"),
             request_id,
         ),
         HarnessError::RateLimited => AppError::rate_limited(request_id, 5),

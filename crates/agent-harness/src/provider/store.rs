@@ -1,7 +1,7 @@
 use crate::config::{HarnessConfig, LayaMode, ProviderKind};
 use crate::provider::{from_provider_dto, to_provider_dto};
 use serde::{Deserialize, Serialize};
-use shared_contract::{AgentKind, LayaModeDto, ProviderKindDto};
+use shared_contract::{AgentKind, ApiFormatDto, LayaModeDto, ProviderKindDto};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -28,6 +28,8 @@ pub struct PersistedProviderSettings {
     pub openai_model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_vision_model: Option<String>,
+    #[serde(default, skip_serializing_if = "ApiFormatDto::is_auto")]
+    pub openai_api_format: ApiFormatDto,
     #[serde(default)]
     pub laya_enabled: bool,
     #[serde(default)]
@@ -76,6 +78,7 @@ impl PersistedProviderSettings {
             openai_base_url: cfg.openai_compat.base_url.clone(),
             openai_model: cfg.openai_compat.model.clone(),
             openai_vision_model: cfg.openai_compat.vision_model.clone(),
+            openai_api_format: cfg.openai_compat.api_format,
             laya_enabled: cfg.laya_triage.enabled,
             laya_mode: match cfg.laya_triage.mode {
                 LayaMode::LocalEmbedded => LayaModeDto::LocalEmbedded,
@@ -121,6 +124,7 @@ impl PersistedProviderSettings {
                 cfg.openai_compat.vision_model = Some(trimmed.to_owned());
             }
         }
+        cfg.openai_compat.api_format = self.openai_api_format;
 
         cfg.laya_triage.enabled = self.laya_enabled;
         cfg.laya_triage.mode = match self.laya_mode {
