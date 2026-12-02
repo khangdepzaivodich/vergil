@@ -10,7 +10,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 #[ignore = "requires live PostgreSQL via TEST_DATABASE_URL or DATABASE_URL"]
-async fn postgres_roundtrip_scans_feedback_quorum_and_threats() -> TestResult {
+async fn postgres_roundtrip_scans_feedback_and_threats() -> TestResult {
     let db_url = std::env::var("TEST_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))?;
 
     let pool = PgPoolOptions::new()
@@ -25,45 +25,43 @@ async fn postgres_roundtrip_scans_feedback_quorum_and_threats() -> TestResult {
 
     let store = IntelStore::new(Some(pool.clone()));
     let unique_host = format!("pg-test-{}.xyz", Uuid::new_v4().simple());
-    let scan_ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
-    let client_ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+    let scan_id = Uuid::new_v4();
+    let client_id = Uuid::new_v4();
 
-    for (idx, &scan_id) in scan_ids.iter().enumerate() {
-        let report = ScanReport {
-            schema_version: SCHEMA_VERSION.to_owned(),
-            scan_id,
-            created_at: chrono::Utc::now(),
-            channel: ScanChannel::WebUrl,
-            target_preview: format!("https://{unique_host}/login/{idx}"),
-            risk_level: RiskLevel::High,
-            risk_score: 78,
-            recommended_action: RecommendedAction::OverlayBlock,
-            headline_vi: "Cảnh báo kiểm thử PostgreSQL".to_owned(),
-            explanation_vi: "Kiểm thử tích hợp lưu trữ PostgreSQL thật.".to_owned(),
-            reasons_vi: vec!["Chỉ báo kiểm thử".to_owned()],
-            verify_questions: vec![VerifyQuestion {
-                question_vi: "Đây có phải tên miền chính thức không?".to_owned(),
-                safe_answer_hint_vi: "Kiểm tra lại tên miền.".to_owned(),
-            }],
-            shareable_summary_vi: format!("[Vergil] Kiểm thử {unique_host}"),
-            agent_findings: Vec::new(),
-            total_latency_ms: 42,
-        };
-        store.save_scan(&report, Some(client_ids[idx])).await?;
-    }
+    let report = ScanReport {
+        schema_version: SCHEMA_VERSION.to_owned(),
+        scan_id,
+        created_at: chrono::Utc::now(),
+        channel: ScanChannel::WebUrl,
+        target_preview: format!("https://{unique_host}/login"),
+        risk_level: RiskLevel::High,
+        risk_score: 78,
+        recommended_action: RecommendedAction::OverlayBlock,
+        headline_vi: "Cảnh báo kiểm thử PostgreSQL".to_owned(),
+        explanation_vi: "Kiểm thử tích hợp lưu trữ PostgreSQL thật.".to_owned(),
+        reasons_vi: vec!["Chỉ báo kiểm thử".to_owned()],
+        verify_questions: vec![VerifyQuestion {
+            question_vi: "Đây có phải tên miền chính thức không?".to_owned(),
+            safe_answer_hint_vi: "Kiểm tra lại tên miền.".to_owned(),
+        }],
+        agent_findings: Vec::new(),
+        applied_skills: Vec::new(),
+        total_latency_ms: 42,
+    };
+    store.save_scan(&report, Some(client_id)).await?;
 
     let fetched = store
-        .get_scan(scan_ids[0])
+        .get_scan(scan_id)
         .await?
         .ok_or("saved scan should be found")?;
-    assert_eq!(fetched.scan_id, scan_ids[0]);
+    assert_eq!(fetched.scan_id, scan_id);
 
     let page = store
         .list_scans(
             &ScanHistoryQuery {
                 channel: Some(ScanChannel::WebUrl),
                 risk_level: Some(RiskLevel::High),
-                client_id: Some(client_ids[0]),
+                client_id: Some(client_id),
                 page: Some(1),
                 page_size: Some(10),
             },
@@ -71,22 +69,20 @@ async fn postgres_roundtrip_scans_feedback_quorum_and_threats() -> TestResult {
             10,
         )
         .await?;
-    assert!(page.data.iter().any(|r| r.scan_id == scan_ids[0]));
+    assert!(page.data.iter().any(|r| r.scan_id == scan_id));
 
-    for idx in 0..3 {
-        let fb = FeedbackRequest {
-            scan_id: scan_ids[idx],
-            verdict: FeedbackVerdict::TruePositive,
-            note: Some("pg-integration".to_owned()),
-            client_id: Some(client_ids[idx]),
-        };
-        let idem_key = format!("pg-idem-{unique_host}-{idx}");
-        let first = store.submit_feedback(&fb, &idem_key).await?;
-        assert!(!first.replayed);
+    let fb = FeedbackRequest {
+        scan_id,
+        verdict: FeedbackVerdict::TruePositive,
+        note: Some("pg-integration".to_owned()),
+        client_id: Some(client_id),
+    };
+    let idem_key = format!("pg-idem-{unique_host}");
+    let first = store.submit_feedback(&fb, &idem_key).await?;
+    assert!(!first.replayed);
 
-        let replay = store.submit_feedback(&fb, &idem_key).await?;
-        assert!(replay.replayed);
-    }
+    let replay = store.submit_feedback(&fb, &idem_key).await?;
+    assert!(replay.replayed);
 
     let threats = store
         .list_threats(
@@ -105,7 +101,7 @@ async fn postgres_roundtrip_scans_feedback_quorum_and_threats() -> TestResult {
             .data
             .iter()
             .any(|t| t.indicator_value == unique_host && t.list_kind == ThreatListKind::Blacklist),
-        "3 distinct clients & 3 distinct scans should promote {unique_host} to blacklist"
+        "verified TRUE_POSITIVE feedback should promote {unique_host} to blacklist"
     );
 
     // Cleanup test fixtures so live DB stays clean.
@@ -113,12 +109,10 @@ async fn postgres_roundtrip_scans_feedback_quorum_and_threats() -> TestResult {
         .bind(&unique_host)
         .execute(&pool)
         .await;
-    for scan_id in &scan_ids {
-        let _ = sqlx::query("DELETE FROM scans WHERE scan_id = $1")
-            .bind(scan_id)
-            .execute(&pool)
-            .await;
-    }
+    let _ = sqlx::query("DELETE FROM scans WHERE scan_id = $1")
+        .bind(scan_id)
+        .execute(&pool)
+        .await;
 
     Ok(())
 }

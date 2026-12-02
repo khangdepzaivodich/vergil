@@ -39,7 +39,7 @@ jobs:
         run: cargo build --workspace
 
   ts-web-quality:
-    name: TypeScript Contracts & Web Demo
+    name: TypeScript Contracts & Desktop UI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,11 +60,14 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      - name: Workspace tests (@vergil/contracts + @vergil/desktop)
+        run: pnpm run test
+
       - name: Contract parity & client tests with coverage
         run: pnpm run test:coverage
 
-      - name: Build Web Demo
-        run: pnpm run build:web
+      - name: Build Desktop UI
+        run: pnpm run build:ui
 
       - name: Dependency audit (high/critical)
         run: pnpm run audit:js
@@ -83,7 +86,7 @@ jobs:
 
       - name: Ensure frontendDist directory exists for Tauri context macro
         shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path apps/web/dist | Out-Null
+        run: New-Item -ItemType Directory -Force -Path apps/desktop/dist | Out-Null
 
       - name: Check Tauri Rust crate compiles against shared-contract
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml

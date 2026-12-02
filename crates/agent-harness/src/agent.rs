@@ -1,4 +1,5 @@
 use crate::error::HarnessError;
+use crate::learning::LearnedPromptContext;
 use async_trait::async_trait;
 use shared_contract::{
     AgentFinding, AgentKind, RecommendedAction, RiskLevel, ScanRequest, VerifyQuestion,
@@ -10,6 +11,7 @@ pub struct AgentContext<'a> {
     pub request: &'a ScanRequest,
     pub sanitized_preview: &'a str,
     pub deadline_remaining: Duration,
+    pub learning_context: Option<&'a LearnedPromptContext>,
 }
 
 #[async_trait]
@@ -27,6 +29,7 @@ pub struct ExplainerInput<'a> {
     pub recommended_action: RecommendedAction,
     pub findings: &'a [AgentFinding],
     pub deadline_remaining: Duration,
+    pub learning_context: Option<&'a LearnedPromptContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +38,6 @@ pub struct ExplainerOutput {
     pub explanation_vi: String,
     pub reasons_vi: Vec<String>,
     pub verify_questions: Vec<VerifyQuestion>,
-    pub shareable_summary_vi: String,
     pub latency_ms: u32,
 }
 

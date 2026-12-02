@@ -4,7 +4,8 @@ use crate::rate_limit::RateLimiter;
 use agent_harness::{HarnessConfig, HarnessError, Orchestrator, ProviderManager, ThreatLookup};
 use feedback_intel::IntelStore;
 use metrics_exporter_prometheus::PrometheusHandle;
-use scam_detectors::{build_orchestrator_with_threats, DetectorConfig, TriageEngine};
+use scam_detectors::{build_orchestrator_with_learning, DetectorConfig, TriageEngine};
+use self_learning::{LearningConfig, SelfLearningEngine};
 use shared_contract::DbStatus;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -58,6 +59,7 @@ pub struct AppState {
     pub metrics_handle: Option<PrometheusHandle>,
     pub providers: Arc<ProviderManager>,
     pub intel_store: Arc<IntelStore>,
+    pub learning_engine: Arc<SelfLearningEngine>,
     pub orchestrator: Arc<Orchestrator>,
     pub triage_engine: Arc<TriageEngine>,
     pub started_at: Instant,
@@ -67,8 +69,9 @@ impl AppState {
     pub fn new(config: ServerConfig, db_pool: Option<PgPool>) -> Result<Self, HarnessError> {
         let harness_cfg = HarnessConfig::from_env()?;
         let detector_cfg = DetectorConfig::from_env();
+        let learning_cfg = LearningConfig::from_env();
         let providers = Arc::new(ProviderManager::with_default_persistence(harness_cfg)?);
-        Self::with_providers(config, db_pool, providers, detector_cfg)
+        Self::with_providers(config, db_pool, providers, detector_cfg, learning_cfg)
     }
 
     pub fn with_harness(
@@ -87,11 +90,25 @@ impl AppState {
         detector_cfg: DetectorConfig,
         persistence_path: Option<std::path::PathBuf>,
     ) -> Result<Self, HarnessError> {
+        let learning_dir = persistence_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map_or_else(
+                || {
+                    std::env::temp_dir()
+                        .join(format!("vergil-test-learning-{}", uuid::Uuid::new_v4()))
+                },
+                |parent| parent.join("learning"),
+            );
+        let learning_cfg = LearningConfig {
+            learning_dir,
+            ..LearningConfig::from_env()
+        };
         let providers = Arc::new(ProviderManager::with_persistence_path(
             harness_cfg,
             persistence_path,
         )?);
-        Self::with_providers(config, db_pool, providers, detector_cfg)
+        Self::with_providers(config, db_pool, providers, detector_cfg, learning_cfg)
     }
 
     fn with_providers(
@@ -99,6 +116,7 @@ impl AppState {
         db_pool: Option<PgPool>,
         providers: Arc<ProviderManager>,
         detector_cfg: DetectorConfig,
+        learning_cfg: LearningConfig,
     ) -> Result<Self, HarnessError> {
         let rate_limiter = Arc::new(RateLimiter::new(
             config.rate_limit_requests_per_minute,
@@ -112,11 +130,24 @@ impl AppState {
 
         let budgets = providers.effective_budgets();
         let intel_store = Arc::new(IntelStore::new(db_pool.clone()));
+        let learning_engine = Arc::new(SelfLearningEngine::new(
+            learning_cfg,
+            Arc::clone(&providers),
+            db_pool.clone(),
+        ));
+        if let Err(err) = learning_engine.hydrate_local_sync() {
+            tracing::warn!(
+                event = "learning_local_hydrate_failed",
+                error = %err,
+                "failed synchronous local hydration for self-learning engine"
+            );
+        }
         let threats: Arc<dyn ThreatLookup> = Arc::clone(&intel_store) as Arc<dyn ThreatLookup>;
-        let orchestrator = Arc::new(build_orchestrator_with_threats(
+        let orchestrator = Arc::new(build_orchestrator_with_learning(
             Arc::clone(&providers),
             intel_store.threshold_provider(),
             Arc::clone(&threats),
+            learning_engine.context_provider(),
             budgets,
             detector_cfg,
         ));
@@ -129,6 +160,7 @@ impl AppState {
             metrics_handle,
             providers,
             intel_store,
+            learning_engine,
             orchestrator,
             triage_engine,
             started_at: Instant::now(),

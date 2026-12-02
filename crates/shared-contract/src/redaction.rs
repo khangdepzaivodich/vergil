@@ -120,7 +120,7 @@ pub fn build_safe_preview(input: &ScanInput) -> String {
             } else if let Some(first_url) = extracted_urls.first() {
                 redact_url_for_preview(first_url)
             } else if image_base64.is_some() {
-                "[Ảnh chụp đoạn chat]".to_owned()
+                "[Ảnh chụp màn hình]".to_owned()
             } else {
                 "[Nội dung chat trống]".to_owned()
             }

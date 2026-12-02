@@ -22,7 +22,7 @@ const CHECKPOINT_FILES: &[&str] = &[
     "model.safetensors",
 ];
 
-/// Read-only community threat lookup implemented by `feedback-intel` and consumed
+/// Read-only server threat list lookup implemented by `feedback-intel` and consumed
 /// by triage pre-filtering, `DomainAgent`, and `RiskFusionPolicy` without circular deps.
 #[async_trait]
 pub trait ThreatLookup: Send + Sync {
@@ -478,7 +478,7 @@ fn build_local_questions(subject: LayaSubject) -> Vec<(String, Question)> {
             choice_criteria: vec![
                 (
                     "benign_routine".to_owned(),
-                    Some("News article, blog post, recipe, technical documentation, wiki, education, video, or entertainment".to_owned()),
+                    Some("Legitimate news reporting, blog post, recipe, technical documentation, wiki, education, or clean video and entertainment without betting or illegal offers".to_owned()),
                 ),
                 (
                     "sensitive_financial".to_owned(),
@@ -486,7 +486,7 @@ fn build_local_questions(subject: LayaSubject) -> Vec<(String, Question)> {
                 ),
                 (
                     "scam_or_phishing".to_owned(),
-                    Some("Prize giveaway, urgent account suspension warning, OTP or card verification request, or urgent money transfer".to_owned()),
+                    Some("Prize giveaway, urgent account suspension warning, OTP or card verification request, urgent money transfer, online gambling, betting, casino, or aggressive gambling popup ads; fake diploma, forged ID, or illegal document services; illegal activity guides; or fraudulent investment and loan schemes".to_owned()),
                 ),
             ],
             score_criteria: Vec::new(),
@@ -528,12 +528,12 @@ fn build_local_chat_questions() -> Vec<(String, Question)> {
 fn remote_questions(subject: LayaSubject) -> BTreeMap<String, Value> {
     let (scan_instr, cat_instr, criteria) = match subject {
         LayaSubject::WebPage => (
-            "Should a real-time anti-scam scanner inspect this active browser tab? Answer yes if the URL or title suggests banking, e-wallets, login, OTP, payment, checkout, downloads, prizes, refunds, government services, or an unfamiliar/suspicious domain; answer no for routine benign sites like docs, search, news, coding, or video streaming.",
+            "Should a real-time anti-scam scanner inspect this active browser tab? Answer yes if the URL, title, or excerpt suggests banking, e-wallets, login, OTP, payment, checkout, downloads, prizes, refunds, government services, online gambling, betting, gambling popup ads, fake diplomas or forged documents, illegal activity guides, investment or loan scams, or an unfamiliar/suspicious domain; answer no for legitimate news reporting, docs, search, coding, or clean entertainment.",
             "Classify the security triage category of this webpage.",
             json!({
-                "benign_routine": "Routine reading, documentation, search, media, or productivity on a regular site",
+                "benign_routine": "Routine legitimate news reporting, documentation, search, media, or productivity on a regular site without gambling or illegal offers",
                 "sensitive_transaction": "Login, banking, e-wallet, payment, OTP verification, or government portal",
-                "suspicious_unknown": "Unfamiliar domain, prize/refund claim, urgent verification, download trap, or brand impersonation"
+                "suspicious_unknown": "Unfamiliar domain, prize/refund claim, urgent verification, download trap, brand impersonation, online gambling/betting, aggressive gambling popups, fake diploma/forged document services, illegal guides, or investment/loan scams"
             }),
         ),
         LayaSubject::ChatMessage => (

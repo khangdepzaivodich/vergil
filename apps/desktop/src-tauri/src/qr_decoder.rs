@@ -2,10 +2,13 @@ use crate::file_guard::truncate_utf8_bytes;
 use crate::local_store::LocalStore;
 use crate::prefilter::{evaluate_url_prefilter, LocalPrefilterOutcome};
 use crate::snip_capture::PhysicalCropRect;
+use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use image::{DynamicImage, RgbaImage};
 use regex::Regex;
 use shared_contract::{
-    validate_http_url, ScanChannel, ScanReport, MAX_EXTRACTED_URLS, MAX_TEXT_LEN,
+    validate_http_url, ScanChannel, ScanReport, MAX_BASE64_LEN, MAX_EXTRACTED_URLS, MAX_TEXT_LEN,
 };
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -57,6 +60,47 @@ pub fn decode_qr_from_cropped_rgba(
     let cropped =
         image::imageops::crop_imm(&img, rect.x, rect.y, rect.width, rect.height).to_image();
     decode_qr_from_dynamic(DynamicImage::ImageRgba8(cropped))
+}
+
+/// Decodes any QR codes directly from raw encoded image bytes (PNG/JPEG/WebP).
+#[must_use]
+pub fn decode_qr_from_image_bytes(bytes: &[u8]) -> DecodedQrData {
+    let Ok(dyn_img) = image::load_from_memory(bytes) else {
+        return DecodedQrData::default();
+    };
+    decode_qr_from_dynamic(dyn_img)
+}
+
+/// Normalizes arbitrary image bytes into a bounded JPEG `(pure_base64, data_url)` suitable for
+/// Vision LLM analysis without exceeding `shared_contract::MAX_BASE64_LEN`.
+pub fn encode_image_bytes_for_vision(
+    bytes: &[u8],
+    max_dim: u32,
+) -> Result<(String, String), String> {
+    let dyn_img = image::load_from_memory(bytes)
+        .map_err(|e| format!("Không thể đọc định dạng ảnh (hỗ trợ PNG, JPG, WebP): {e}"))?;
+    let max_dim = max_dim.max(256);
+
+    for (dim, quality) in [(max_dim, 85u8), (max_dim.min(1280), 70u8)] {
+        let resized = if dyn_img.width() > dim || dyn_img.height() > dim {
+            dyn_img.resize(dim, dim, FilterType::Triangle)
+        } else {
+            dyn_img.clone()
+        };
+        let rgb = resized.to_rgb8();
+        let mut jpeg_bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, quality);
+        encoder
+            .encode_image(&rgb)
+            .map_err(|e| format!("Không thể nén ảnh kiểm tra: {e}"))?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+        if b64.len() <= MAX_BASE64_LEN {
+            let data_url = format!("data:image/jpeg;base64,{b64}");
+            return Ok((b64, data_url));
+        }
+    }
+
+    Err("Ảnh quá lớn để gửi phân tích (vượt quá giới hạn 7 MB sau khi nén).".to_owned())
 }
 
 fn decode_qr_from_dynamic(dyn_img: DynamicImage) -> DecodedQrData {
@@ -168,13 +212,20 @@ pub fn check_qr_urls_local_blacklist(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_qr_urls_local_blacklist, decode_qr_from_rgba};
+    use super::{
+        check_qr_urls_local_blacklist, decode_qr_from_image_bytes, decode_qr_from_rgba,
+        encode_image_bytes_for_vision,
+    };
     use crate::local_store::LocalStore;
+    use base64::Engine;
     use chrono::Utc;
+    use image::{DynamicImage, ImageFormat, RgbaImage};
     use qrcode::{Color, QrCode};
     use shared_contract::{
-        RecommendedAction, RiskLevel, ScanChannel, ThreatEntry, ThreatIndicatorType, ThreatListKind,
+        RecommendedAction, RiskLevel, ScanChannel, ThreatEntry, ThreatIndicatorType,
+        ThreatListKind, MAX_BASE64_LEN,
     };
+    use std::io::Cursor;
     use uuid::Uuid;
 
     fn render_qr_rgba(payload: &str) -> (Vec<u8>, u32, u32) {
@@ -252,5 +303,39 @@ mod tests {
         assert_eq!(report.risk_level, RiskLevel::Critical);
         assert_eq!(report.recommended_action, RecommendedAction::OverlayBlock);
         assert!(report.reasons_vi.iter().any(|r| r.contains("mã QR")));
+    }
+
+    #[test]
+    fn decodes_qr_from_png_encoded_bytes() {
+        let (rgba, w, h) = render_qr_rgba("https://momo-vn.com/qua-tang");
+        let img = RgbaImage::from_raw(w, h, rgba).expect("rgba buffer should fit");
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .expect("png encode should succeed");
+
+        let decoded = decode_qr_from_image_bytes(&png_bytes);
+        assert_eq!(decoded.extracted_urls, vec!["https://momo-vn.com/qua-tang"]);
+    }
+
+    #[test]
+    fn resizes_large_image_for_vision_within_contract_limit() {
+        let img = RgbaImage::from_pixel(2400, 1200, image::Rgba([24, 118, 210, 255]));
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .expect("png encode should succeed");
+
+        let (b64, data_url) =
+            encode_image_bytes_for_vision(&png_bytes, 1600).expect("vision encode should succeed");
+        assert!(b64.len() <= MAX_BASE64_LEN);
+        assert!(data_url.starts_with("data:image/jpeg;base64,"));
+
+        let decoded_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&b64)
+            .expect("valid base64");
+        let resized = image::load_from_memory(&decoded_bytes).expect("valid jpeg");
+        assert_eq!(resized.width(), 1600);
+        assert_eq!(resized.height(), 800);
     }
 }

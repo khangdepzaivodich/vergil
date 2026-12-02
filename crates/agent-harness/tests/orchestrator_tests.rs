@@ -65,7 +65,6 @@ impl ExplainerAgent for FastExplainer {
                 question_vi: "Người này có đang hối thúc bạn đọc mã OTP không?".to_owned(),
                 safe_answer_hint_vi: "MoMo không bao giờ yêu cầu OTP qua link lạ.".to_owned(),
             }],
-            shareable_summary_vi: "[Vergil] Cảnh báo giả mạo momo-vn.com.".to_owned(),
             latency_ms: 60,
         })
     }
@@ -565,5 +564,406 @@ async fn failed_agent_explains_the_reason_without_leaking_raw_provider_output() 
     let summary = summary.ok_or("content agent progress missing")?;
     assert!(summary.contains("hết hạn mức"), "{summary}");
     assert!(!summary.contains("RESOURCE_EXHAUSTED"));
+    Ok(())
+}
+
+#[test]
+fn fusion_policy_elevates_gambling_popups_and_illegal_content_despite_neutral_domain() {
+    let policy = RiskFusionPolicy;
+    let thresholds = RiskThresholds::default();
+    let req = clean_request();
+    let neutral_domain = AgentFinding {
+        agent: AgentKind::Domain,
+        score: 5,
+        confidence: 0.85,
+        signals: Vec::new(),
+        summary_vi: "Tên miền chưa có dấu hiệu giả mạo.".to_owned(),
+        latency_ms: 0,
+        timed_out: false,
+    };
+
+    let popup_outcome = policy.fuse(
+        &req,
+        &[
+            neutral_domain.clone(),
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 52,
+                confidence: 0.85,
+                signals: vec!["GAMBLING_POPUP_ADS".to_owned()],
+                summary_vi: "Trang chèn nhiều popup quảng cáo cá cược.".to_owned(),
+                latency_ms: 120,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(popup_outcome.risk_score >= 45);
+    assert_eq!(popup_outcome.risk_level, RiskLevel::Medium);
+    assert_eq!(
+        popup_outcome.recommended_action,
+        RecommendedAction::ToastWarn
+    );
+
+    let gambling_outcome = policy.fuse(
+        &req,
+        &[
+            neutral_domain.clone(),
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 80,
+                confidence: 0.9,
+                signals: vec!["ONLINE_GAMBLING_BETTING".to_owned()],
+                summary_vi: "Trang tổ chức cá cược và đánh bạc trực tuyến.".to_owned(),
+                latency_ms: 120,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(gambling_outcome.risk_score >= 72);
+    assert_eq!(gambling_outcome.risk_level, RiskLevel::High);
+    assert_eq!(
+        gambling_outcome.recommended_action,
+        RecommendedAction::OverlayBlock
+    );
+
+    let illegal_outcome = policy.fuse(
+        &req,
+        &[
+            neutral_domain,
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 82,
+                confidence: 0.9,
+                signals: vec!["FAKE_DOCUMENT_ILLEGAL_SERVICE".to_owned()],
+                summary_vi: "Trang rao bán dịch vụ làm bằng giả trái pháp luật.".to_owned(),
+                latency_ms: 120,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(illegal_outcome.risk_score >= 78);
+    assert_eq!(illegal_outcome.risk_level, RiskLevel::High);
+    assert_eq!(
+        illegal_outcome.recommended_action,
+        RecommendedAction::OverlayBlock
+    );
+}
+
+#[test]
+fn fusion_policy_applies_cloaking_risk_asymmetry_without_false_positives() {
+    let policy = RiskFusionPolicy;
+    let thresholds = RiskThresholds::default();
+    let req = clean_request();
+
+    // 1. Soft cloaking mismatch alone on a benign site (Content=8, FormVisual=10) -> LOW / Allow
+    let benign_spa = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 22,
+                confidence: 0.55,
+                signals: vec!["CLOAKING_CONTENT_MISMATCH".to_owned()],
+                summary_vi: "Nội dung hiển thị có sự khác biệt so với phản hồi tĩnh máy chủ."
+                    .to_owned(),
+                latency_ms: 45,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 8,
+                confidence: 0.9,
+                signals: Vec::new(),
+                summary_vi: "Trang web thông tin cộng đồng bình thường.".to_owned(),
+                latency_ms: 350,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::FormVisual,
+                score: 10,
+                confidence: 0.9,
+                signals: Vec::new(),
+                summary_vi: "Giao diện an toàn, không có biểu mẫu nhạy cảm.".to_owned(),
+                latency_ms: 400,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(
+        benign_spa.risk_score < 35,
+        "score={}",
+        benign_spa.risk_score
+    );
+    assert_eq!(benign_spa.risk_level, RiskLevel::Low);
+    assert_eq!(benign_spa.recommended_action, RecommendedAction::Allow);
+
+    // 2. Soft cloaking mismatch + risky ContentAgent (score >= 45) -> HIGH (>= 74) / OverlayBlock
+    let cloaked_with_content_risk = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 22,
+                confidence: 0.55,
+                signals: vec!["CLOAKING_CONTENT_MISMATCH".to_owned()],
+                summary_vi: "Nội dung hiển thị khác biệt so với phản hồi tĩnh.".to_owned(),
+                latency_ms: 45,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 60,
+                confidence: 0.85,
+                signals: vec!["URGENCY_COERCION".to_owned()],
+                summary_vi: "Nội dung thúc ép xác minh tài khoản gấp.".to_owned(),
+                latency_ms: 380,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(cloaked_with_content_risk.risk_score >= 74);
+    assert_eq!(cloaked_with_content_risk.risk_level, RiskLevel::High);
+    assert_eq!(
+        cloaked_with_content_risk.recommended_action,
+        RecommendedAction::OverlayBlock
+    );
+
+    // 3. Strong Dual-UA evasion + OTP form -> CRITICAL (>= 85) / OverlayBlock
+    let confirmed_evasion = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 76,
+                confidence: 0.9,
+                signals: vec!["CLOAKING_DUAL_UA_EVASION".to_owned()],
+                summary_vi: "Máy chủ trả hai nội dung khác nhau cho Bot và Trình duyệt.".to_owned(),
+                latency_ms: 110,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::FormVisual,
+                score: 82,
+                confidence: 0.9,
+                signals: vec!["OTP_FORM_FIELD".to_owned()],
+                summary_vi: "Biểu mẫu yêu cầu nhập OTP ngân hàng.".to_owned(),
+                latency_ms: 420,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(confirmed_evasion.risk_score >= 85);
+    assert_eq!(confirmed_evasion.risk_level, RiskLevel::Critical);
+    assert_eq!(
+        confirmed_evasion.recommended_action,
+        RecommendedAction::OverlayBlock
+    );
+
+    // 4. Hidden sensitive form heuristic alone on SPA login with safe AI agents -> stays LOW (< 35)
+    let spa_hidden_form_only = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 32,
+                confidence: 0.65,
+                signals: vec!["CLOAKING_HIDDEN_SENSITIVE_FORM".to_owned()],
+                summary_vi: "Máy chủ trả nội dung không có form.".to_owned(),
+                latency_ms: 40,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 10,
+                confidence: 0.9,
+                signals: Vec::new(),
+                summary_vi: "Trang đăng nhập trường đại học hợp pháp.".to_owned(),
+                latency_ms: 300,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::FormVisual,
+                score: 0,
+                confidence: 0.9,
+                signals: Vec::new(),
+                summary_vi: "Giao diện đăng nhập hợp pháp.".to_owned(),
+                latency_ms: 280,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(
+        spa_hidden_form_only.risk_score < 35,
+        "score={}",
+        spa_hidden_form_only.risk_score
+    );
+    assert_eq!(spa_hidden_form_only.risk_level, RiskLevel::Low);
+
+    // 5. Hidden sensitive form + corroborating risky ContentChat (60) -> HIGH (>= 74)
+    let hidden_form_with_risk = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 32,
+                confidence: 0.65,
+                signals: vec!["CLOAKING_HIDDEN_SENSITIVE_FORM".to_owned()],
+                summary_vi: "Máy chủ trả trang bình phong khác biệt không có form.".to_owned(),
+                latency_ms: 40,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 60,
+                confidence: 0.85,
+                signals: vec!["URGENCY_COERCION".to_owned()],
+                summary_vi: "Thúc ép xác minh OTP khẩn cấp.".to_owned(),
+                latency_ms: 310,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(hidden_form_with_risk.risk_score >= 74);
+    assert_eq!(hidden_form_with_risk.risk_level, RiskLevel::High);
+}
+
+#[tokio::test]
+async fn multimodal_url_scan_uses_expanded_vision_budget() -> TestResult {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        Arc::new(DelayedAgent {
+            kind: AgentKind::Domain,
+            delay: Duration::from_millis(30),
+            score: 5,
+            confidence: 0.85,
+            signals: Vec::new(),
+            summary_vi: "Tên miền bình thường.".to_owned(),
+        }),
+        Arc::new(DelayedAgent {
+            kind: AgentKind::FormVisual,
+            delay: Duration::from_millis(2_800),
+            score: 0,
+            confidence: 0.8,
+            signals: Vec::new(),
+            summary_vi: "Giao diện trang web an toàn.".to_owned(),
+        }),
+    ];
+
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(FastExplainer), TimeBudgets::default());
+    let vision_req = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://xoso.com.vn/".to_owned(),
+            page_title: Some("Kết quả xổ số".to_owned()),
+            html_snippet: None,
+            extracted_text: Some("Kết quả xổ số kiến thiết".to_owned()),
+            screenshot_base64: Some("/9j/4AAQSkZJRg==".to_owned()),
+            active_remote_tools: Vec::new(),
+        },
+        client_latency_ms: None,
+    };
+
+    let report = orchestrator.analyze(&vision_req).await?;
+    assert_eq!(report.risk_level, RiskLevel::Low);
+    assert_eq!(report.recommended_action, RecommendedAction::Allow);
+    Ok(())
+}
+
+#[test]
+fn fusion_policy_warns_medium_on_pirated_cracked_software() {
+    let policy = RiskFusionPolicy;
+    let thresholds = RiskThresholds::default();
+    let req = clean_request();
+    let outcome = policy.fuse(
+        &req,
+        &[
+            AgentFinding {
+                agent: AgentKind::Domain,
+                score: 5,
+                confidence: 0.85,
+                signals: Vec::new(),
+                summary_vi: "Tên miền chưa có dấu hiệu giả mạo.".to_owned(),
+                latency_ms: 0,
+                timed_out: false,
+            },
+            AgentFinding {
+                agent: AgentKind::ContentChat,
+                score: 48,
+                confidence: 0.85,
+                signals: vec!["PIRATED_CRACKED_SOFTWARE".to_owned()],
+                summary_vi: "Trang chia sẻ phần mềm và game crack có nguy cơ dính mã độc."
+                    .to_owned(),
+                latency_ms: 120,
+                timed_out: false,
+            },
+        ],
+        thresholds,
+    );
+    assert!(outcome.risk_score >= 45);
+    assert_eq!(outcome.risk_level, RiskLevel::Medium);
+    assert_eq!(outcome.recommended_action, RecommendedAction::ToastWarn);
+    assert!(outcome
+        .applied_rules
+        .iter()
+        .any(|r| r == "RULE_CRACKED_SOFTWARE_FLOOR_45"));
+}
+
+#[tokio::test]
+async fn low_risk_image_scan_omits_zero_confidence_agents_from_reasons() -> TestResult {
+    let specialists: Vec<Arc<dyn ScamAgent>> = vec![
+        Arc::new(DelayedAgent {
+            kind: AgentKind::Domain,
+            delay: Duration::from_millis(5),
+            score: 0,
+            confidence: 0.0,
+            signals: Vec::new(),
+            summary_vi: "Không có đường dẫn URL để phân tích tên miền.".to_owned(),
+        }),
+        Arc::new(DelayedAgent {
+            kind: AgentKind::ContentChat,
+            delay: Duration::from_millis(5),
+            score: 0,
+            confidence: 0.0,
+            signals: Vec::new(),
+            summary_vi: "Không có văn bản trang web, tin nhắn hoặc PDF để phân tích.".to_owned(),
+        }),
+        Arc::new(DelayedAgent {
+            kind: AgentKind::FormVisual,
+            delay: Duration::from_millis(10),
+            score: 0,
+            confidence: 0.9,
+            signals: Vec::new(),
+            summary_vi: "Không có dấu hiệu lừa đảo trên ảnh chụp màn hình.".to_owned(),
+        }),
+    ];
+    let orchestrator =
+        Orchestrator::new(specialists, Arc::new(SlowExplainer), TimeBudgets::default());
+    let req = ScanRequest {
+        client_id: None,
+        channel: ScanChannel::ChatImage,
+        input: ScanInput::Chat {
+            text: None,
+            extracted_urls: Vec::new(),
+            image_base64: Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".to_owned()),
+            source_app: Some("Google Chrome".to_owned()),
+        },
+        client_latency_ms: None,
+    };
+
+    let report = orchestrator.analyze(&req).await?;
+    assert_eq!(report.risk_level, RiskLevel::Low);
+    assert_eq!(
+        report.reasons_vi,
+        vec!["Không có dấu hiệu lừa đảo trên ảnh chụp màn hình.".to_owned()]
+    );
     Ok(())
 }

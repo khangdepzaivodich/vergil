@@ -17,6 +17,7 @@ feedback-intel.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 scam-detectors.workspace = true
+self-learning.workspace = true
 serde.workspace = true
 sha2.workspace = true
 shared-contract.workspace = true

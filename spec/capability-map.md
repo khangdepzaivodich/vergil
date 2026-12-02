@@ -27,6 +27,7 @@ Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyế
 | `agent-harness` | Trait `LlmProvider` (OpenAI-compatible BYOK + CLI harnesses `claude`/`codex`/`antigravity`), `LocalLayaRuntime` nhúng `laya-rs2`/`candle`, `ThreatLookup`, bộ điều phối song song `< 4s`, strict JSON, retry, rate-limit, circuit breaker, guardrail, rule + AI fusion | Khang | MVP: `US-20`, `US-21` / Sau MVP: `US-23` | `shared-contract` |
 | `scam-detectors` | 2-stage `TriageEngine` + 4 agents chuyên biệt (Domain/Lookalike/RDAP/TLS/Cloaking, Content & Chat Web/Zalo/WhatsApp/PDF, Form/Visual/OTP/Bill giả, Explainer tiếng Việt + 1–2 câu hỏi kiểm chứng) và Rust HTTP server (`axum`) | Khang | MVP: `US-10`, `US-11`, `US-12`, `US-16`, `US-17`, `US-18`, `US-19` / Sau MVP: `US-09` | `shared-contract`, `agent-harness` |
 | `feedback-intel` | Lưu lịch sử quét, phản hồi đúng/sai atomic `Idempotency-Key`, lưu bền vững `channel_thresholds` (`±10`), chống poisoning quorum cộng đồng (`ThreatLookup` + `GET /api/v1/threats`) trên PostgreSQL 16 | Khang | `US-07`, `US-08`, `US-22`, API sync cho `US-24` | `shared-contract`, `agent-harness` |
+| `self-learning` | Vòng lặp tự học vòng kín kiểu Hermes Agent (`Solve → Distill → Reuse`): bộ nhớ 3 tầng (`MEMORY.md`/`USER.md` frozen snapshot, `SKILL.md` progressive disclosure, episodic FTS/BM25), `SkillSecurityGuard` chống prompt injection, `STAGED_APPROVAL`/`AUTO_APPLY_SAFE` + Rollback, 3 triggers (Feedback, Nudge, Teach), UI tab "Tự học" | Khang / Nhóm | `US-22`, `US-23` (mở rộng tự học) | `shared-contract`, `agent-harness` |
 | `desktop-watcher` | Nhân Rust trong Tauri v2: Active Browser Watcher (Windows UIA + Z-order + `sysinfo` Remote-Access), System Tray bật/tắt nhanh, Always-on-top Overlay, Clipboard + `Alt+Q` chụp vùng chat, canh thư mục `Downloads`/`Zalo Received Files` + PDF parser, SQLite cache | Kỳ | MVP: `US-01`, `US-04`, `US-06`, `US-13`, `US-28`, `US-29` / Sau MVP: `US-24`, `US-25`, `US-26`, `US-30` | `shared-contract` |
 | `ui-web-demo` | Giao diện light-theme dùng chung cho Tauri Desktop (`MonitorView`, `HistoryView`, `ProviderSettingsView`, Overlay/Toast) và Web Demo trực tuyến | Chương | MVP: `US-02`, `US-03`, `US-05`, `US-07`, `US-15` / Sau MVP: `US-08`, `US-14`, `US-27` | `shared-contract` |
 
@@ -35,6 +36,7 @@ Vergil là hệ thống phát hiện và ngăn chặn lừa đảo trực tuyế
 ```text
 shared-contract
   ├── agent-harness ──→ scam-detectors ──→ feedback-intel   [Hoàn tất — Khang]
+  │                 └──→ self-learning                      [Hoàn tất — Nhóm / Khang]
   ├── desktop-watcher                                       [Hoàn tất — Kỳ]
   └── ui-web-demo                                           [Hoàn tất — Chương / Nhóm]
 ```
@@ -54,3 +56,4 @@ shared-contract
 - [SPEC-active-browser-monitor.md](./SPEC-active-browser-monitor.md) — Status: `implemented` *(folded into `SPEC-scam-detectors.md`, `SPEC-feedback-intel.md`, `SPEC-desktop-watcher.md`)*
 - [SPEC-one-click-cli-connect.md](./SPEC-one-click-cli-connect.md) — Status: `implemented` *(folded into `SPEC-agent-harness.md` & `SPEC-ui-web-demo.md`)*
 - [SPEC-safe-html-fetch.md](./SPEC-safe-html-fetch.md) — Status: `implemented` *(Safe Public HTML Fetcher for `ContentAgent` & `FormVisualAgent`)*
+- [SPEC-self-learning.md](./SPEC-self-learning.md) — Status: `implemented` *(Hermes-inspired closed self-learning loop: 3-layer memory, progressive skills, SkillSecurityGuard, approval workflow, LearningView UI)*

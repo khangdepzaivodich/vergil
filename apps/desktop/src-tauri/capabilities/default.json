@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Least-privilege capability for the Vergil main and alert windows",
   "windows": ["main", "overlay", "toast", "progress", "snip", "snip-intro", "snip-*"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

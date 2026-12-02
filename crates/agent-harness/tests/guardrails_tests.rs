@@ -100,6 +100,9 @@ fn harness_config_validates_sla_and_supports_per_agent_overrides() {
     );
     assert!(cfg.validate().is_ok());
 
-    cfg.budgets.total_pipeline_budget = Duration::from_millis(5000);
+    cfg.budgets.total_pipeline_budget = Duration::from_millis(12_000);
+    assert!(cfg.validate().is_ok());
+
+    cfg.budgets.total_pipeline_budget = Duration::from_millis(35_000);
     assert!(cfg.validate().is_err());
 }

@@ -13,6 +13,26 @@ pub enum ProviderKindDto {
     CliAntigravity,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ApiFormatDto {
+    #[default]
+    Auto,
+    OpenaiChat,
+    OpenaiResponses,
+    AnthropicMessages,
+    GoogleGemini,
+    AzureOpenai,
+    BedrockConverse,
+}
+
+impl ApiFormatDto {
+    #[must_use]
+    pub const fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenAiCompatSettingsView {
@@ -20,6 +40,8 @@ pub struct OpenAiCompatSettingsView {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision_model: Option<String>,
+    #[serde(default, skip_serializing_if = "ApiFormatDto::is_auto")]
+    pub api_format: ApiFormatDto,
     pub has_api_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_hint: Option<String>,
@@ -119,6 +141,8 @@ pub struct OpenAiCompatSettingsUpdate {
     pub model: Option<String>,
     #[serde(default)]
     pub vision_model: Option<String>,
+    #[serde(default)]
+    pub api_format: Option<ApiFormatDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -275,6 +299,60 @@ pub struct TestProviderResponse {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListProviderModelsRequest {
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_format: ApiFormatDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelOption {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListProviderModelsResponse {
+    pub ok: bool,
+    pub protocol: String,
+    #[serde(default)]
+    pub models: Vec<ProviderModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl ListProviderModelsRequest {
+    pub fn validate(&self) -> Result<(), Vec<FieldViolation>> {
+        let mut violations = Vec::new();
+        if let Err(err) = validate_http_url(&self.base_url, "baseUrl") {
+            violations.push(err);
+        }
+        if let Some(key) = &self.api_key {
+            if key.len() > 4096 {
+                violations.push(FieldViolation::new(
+                    "apiKey",
+                    "MAX_LENGTH_EXCEEDED",
+                    "apiKey must not exceed 4096 bytes",
+                ));
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations)
+        }
+    }
+}
+
 impl UpdateProviderSettingsRequest {
     pub fn validate(&self) -> Result<(), Vec<FieldViolation>> {
         let mut violations = Vec::new();
@@ -305,11 +383,11 @@ impl UpdateProviderSettingsRequest {
                 }
             }
             if let Some(key) = &compat.api_key {
-                if key.len() > 512 {
+                if key.len() > 4096 {
                     violations.push(FieldViolation::new(
                         "openaiCompat.apiKey",
                         "MAX_LENGTH_EXCEEDED",
-                        "apiKey must not exceed 512 bytes",
+                        "apiKey must not exceed 4096 bytes",
                     ));
                 }
             }
@@ -332,11 +410,11 @@ impl UpdateProviderSettingsRequest {
                 }
             }
             if let Some(key) = &laya.api_key {
-                if key.len() > 512 {
+                if key.len() > 4096 {
                     violations.push(FieldViolation::new(
                         "layaTriage.apiKey",
                         "MAX_LENGTH_EXCEEDED",
-                        "layaTriage.apiKey must not exceed 512 bytes",
+                        "layaTriage.apiKey must not exceed 4096 bytes",
                     ));
                 }
             }

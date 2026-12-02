@@ -50,9 +50,9 @@ apps/web/
     │   └── useTauriAlerts.ts           # Lắng nghe vergil://scan-started, scan-completed, protection-changed
     ├── components/
     │   ├── RiskBadge.tsx               # US-02: Nhãn Thấp / Trung bình / Cao / Nguy hiểm (icon + màu + chữ)
-    │   ├── AlertCard.tsx               # US-02, US-03, US-05: Lý do, 1–2 câu hỏi kiểm chứng, 3 nút hành động
+    │   ├── AlertCard.tsx               # US-02, US-03: Lý do, 1–2 câu hỏi kiểm chứng, nút hành động
     │   ├── VerifyQuestionList.tsx      # US-03: Thẻ câu hỏi tự đối chiếu có gợi ý safeAnswerHintVi
-    │   ├── ActionBar.tsx               # US-05: Đóng trang & Chặn / Copy hỏi người thân / Vẫn tiếp tục
+    │   ├── ActionBar.tsx               # Đóng trang & Chặn / Vẫn tiếp tục
     │   ├── FeedbackButtons.tsx         # US-08: Cảnh báo đúng / Báo nhầm (sinh Idempotency-Key ổn định)
     │   ├── HistoryTable.tsx            # US-07: Lịch sử quét Web / Tin nhắn / File có lọc & phân trang
     │   ├── MonthlyStatsCards.tsx       # US-27: Thống kê "Đã chặn X mối đe dọa tháng này"
@@ -82,10 +82,9 @@ Mọi mức rủi ro phải truyền đạt bằng **cả màu sắc, biểu tư
 - Khối **Kiểm chứng nhanh** hiển thị `1..=2` mục từ `verifyQuestions` (`questionVi` + gợi ý `safeAnswerHintVi` có thể xem ngay) giúp nạn nhân dừng nhịp thao tác theo cảm xúc.
 - Tùy chọn mở rộng "Xem phân tích chi tiết 4 AI Agents" hiển thị `agentFindings` (Domain, Content/Chat, Form/Visual, Explainer, độ trễ `totalLatencyMs`) — rất có giá trị khi thuyết trình trước Ban giám khảo.
 
-### 3. Ba nút hành động chuẩn (`US-05`)
+### 3. Nút hành động chuẩn (`OverlayPage`)
 1. **"Đóng trang & Chặn"** (nút chính nổi bật nhất): gọi `resolveAlert(scanId, "CLOSE_AND_BLOCK")` trên Desktop (hoặc mô phỏng chặn thành công trên Web Demo).
-2. **"Copy bản tóm tắt hỏi người thân"** (nút thứ cấp rõ ràng): sao chép `shareableSummaryVi` vào clipboard, đổi nhãn thành **"Đã sao chép — gửi Zalo/tin nhắn cho người thân"** trong `3 giây` với vùng `aria-live="polite"`.
-3. **"Vẫn tiếp tục (chấp nhận rủi ro)"** (nút phụ giảm nổi bật): yêu cầu 1 bước xác nhận phụ ngắn (checkbox hoặc click lần 2) với ca `CRITICAL` để tránh bấm nhầm khi đang vội, sau đó gọi `resolveAlert(scanId, "CONTINUE_ANYWAY")`.
+2. **"Vẫn tiếp tục (chấp nhận rủi ro)"** (nút phụ giảm nổi bật): yêu cầu 1 bước xác nhận phụ ngắn (checkbox hoặc click lần 2) với ca `CRITICAL` để tránh bấm nhầm khi đang vội, sau đó gọi `resolveAlert(scanId, "CONTINUE_ANYWAY")`.
 
 ### 4. Chế độ Web Demo cho Ban giám khảo (`US-15`)
 - Tự động kích hoạt khi `client.runtime === "WEB_HTTP"` (không nằm trong Tauri).
@@ -122,7 +121,7 @@ Không dùng `any`, không dùng `fetch` thô trực tiếp trong component (m�
 ## Testing Strategy
 
 - **Component tests (Vitest + React Testing Library):**
-  - `AlertCard`: kiểm thử hiển thị đủ 4 mức rủi ro, render đúng `verifyQuestions`, nút Copy ghi đúng `shareableSummaryVi` vào clipboard, nút "Vẫn tiếp tục" với `CRITICAL` yêu cầu bước xác nhận thứ 2.
+  - `AlertCard`: kiểm thử hiển thị đủ 4 mức rủi ro, render đúng `verifyQuestions`, nút "Vẫn tiếp tục" với `CRITICAL` yêu cầu bước xác nhận thứ 2.
   - `FeedbackButtons`: xác nhận gửi đúng `verdict` + `Idempotency-Key` ổn định và hiển thị trạng thái đã ghi nhận.
   - `WebDemoPage`: kiểm thử chạy kịch bản mẫu với fake `VergilClient`, hiển thị trạng thái loading, kết quả `ScanReport` và xử lý lỗi `VergilApiError` (hiển thị thông báo tiếng Việt kèm `requestId`).
 - **Build & Static Gates:** `pnpm --filter @vergil/web lint`, `typecheck`, `test`, `build` phải pass sạch; bundle output tại `apps/web/dist` tương thích trực tiếp với `apps/desktop/src-tauri`.
@@ -135,7 +134,7 @@ Không dùng `any`, không dùng `fetch` thô trực tiếp trong component (m�
 
 ## Success Criteria
 
-1. Hiển thị đủ 4 mức rủi ro, lý do cảnh báo, `1..=2` câu hỏi kiểm chứng và 3 nút hành động chuẩn (`US-02`, `US-03`, `US-05`).
+1. Hiển thị đủ 4 mức rủi ro, lý do cảnh báo, `1..=2` câu hỏi kiểm chứng và nút hành động chuẩn (`US-02`, `US-03`).
 2. Dashboard hiển thị lịch sử cảnh báo có lọc/phân trang (`US-07`) và hoạt động mượt trên cùng codebase cho cả Tauri Desktop lẫn Web Demo trực tuyến với 4 kịch bản mẫu cho Ban giám khảo (`US-15`).
 3. Không vi phạm WCAG 2.2 AA cơ bản (keyboard nav, contrast, `alertdialog`, không dựa vào mỗi màu sắc) và không dùng `dangerouslySetInnerHTML`.
 4. `pnpm --filter @vergil/web lint`, `typecheck`, `test`, `build` pass 100%.

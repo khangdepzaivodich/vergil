@@ -56,6 +56,20 @@ impl HarnessError {
     }
 
     #[must_use]
+    pub fn is_content_filtered(&self) -> bool {
+        matches!(
+            self,
+            Self::Provider {
+                retryable: false,
+                message,
+            } if {
+                let lower = message.to_ascii_lowercase();
+                lower.contains("content_filtered") || lower.contains("guardrail_intervened")
+            }
+        )
+    }
+
+    #[must_use]
     pub const fn metric_reason(&self) -> &'static str {
         match self {
             Self::Config(_) => "config",

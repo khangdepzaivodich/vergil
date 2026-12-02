@@ -35,6 +35,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = config.socket_addr()?;
     let state = AppState::new(config, db_pool.clone())?;
     state.intel_store.hydrate_from_db().await;
+    if let Err(err) = state.learning_engine.hydrate().await {
+        tracing::warn!(
+            event = "learning_hydrate_failed",
+            error = %err,
+            "failed hydrating self-learning engine"
+        );
+    }
+    let (learning_shutdown_tx, learning_shutdown_rx) = tokio::sync::watch::channel(false);
+    state.learning_engine.spawn_worker(learning_shutdown_rx);
+
     let warmup_providers = std::sync::Arc::clone(&state.providers);
     tokio::spawn(async move {
         tokio::join!(
@@ -58,6 +68,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    let _ = learning_shutdown_tx.send(true);
+
     if let Some(pool) = db_pool {
         pool.close().await;
         tracing::info!(event = "db_pool_closed", "PostgreSQL pool closed cleanly");
@@ -67,8 +79,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn init_tracing(format: LogFormat) {
-    let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("backend_server=info,tower_http=info,sqlx=warn"));
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            "backend_server=info,agent_harness=warn,scam_detectors=warn,tower_http=info,sqlx=warn",
+        )
+    });
 
     match format {
         LogFormat::Json => {

@@ -246,6 +246,15 @@ impl ScanCallError {
             Self::Http { status, detail } => serde_json::from_str::<serde_json::Value>(detail)
                 .ok()
                 .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .map(|msg| {
+                    let lower = msg.to_ascii_lowercase();
+                    if lower.contains("content_filtered") || lower.contains("guardrail_intervened")
+                    {
+                        "Bộ lọc an toàn AI từ chối phân tích nội dung này.".to_owned()
+                    } else {
+                        msg
+                    }
+                })
                 .unwrap_or_else(|| format!("Máy chủ phân tích trả lỗi HTTP {status}.")),
             Self::Decode(_) => "Không đọc được kết quả từ máy chủ phân tích.".to_owned(),
         }
@@ -320,6 +329,34 @@ pub fn report_failure(
     finish_progress(app, &snapshot);
 }
 
+struct ProgressGuard {
+    app: AppHandle,
+    progress_id: Uuid,
+    finished: bool,
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let close_window = with_hub(|h| {
+            h.active = h.active.saturating_sub(1);
+            let is_current = h
+                .current
+                .as_ref()
+                .is_some_and(|c| c.progress_id == self.progress_id);
+            if is_current {
+                h.current = None;
+            }
+            h.active == 0 && is_current
+        });
+        if close_window {
+            crate::window_manager::close_progress_window(&self.app);
+        }
+    }
+}
+
 /// Runs one scan with live progress. Shows the progress window while it runs.
 pub async fn scan_with_progress(
     app: &AppHandle,
@@ -329,6 +366,11 @@ pub async fn scan_with_progress(
 ) -> Result<ScanReport, ScanCallError> {
     let mut snapshot = ScanProgressSnapshot::new(req.channel, build_safe_preview(&req.input));
     with_hub(|h| h.active += 1);
+    let mut progress_guard = ProgressGuard {
+        app: app.clone(),
+        progress_id: snapshot.progress_id,
+        finished: false,
+    };
     publish(app, &snapshot);
     crate::window_manager::show_progress_window(app);
 
@@ -351,6 +393,7 @@ pub async fn scan_with_progress(
             }
         }
     }
+    progress_guard.finished = true;
     publish(app, &snapshot);
     finish_progress(app, &snapshot);
     result
@@ -413,6 +456,7 @@ async fn stream_scan(
             StreamOutcome::Failed(ScanCallError::Transport(e.to_string()))
         })?;
 
+    state.set_backend_connected(true);
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
     {
@@ -425,7 +469,6 @@ async fn stream_scan(
             detail,
         }));
     }
-    state.set_backend_connected(true);
 
     let mut buffer = NdjsonBuffer::default();
     loop {
@@ -479,12 +522,12 @@ pub async fn scan_without_progress(
             state.set_backend_connected(false);
             ScanCallError::Transport(e.to_string())
         })?;
+    state.set_backend_connected(true);
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
         return Err(ScanCallError::Http { status, detail });
     }
-    state.set_backend_connected(true);
     resp.json::<ScanReport>()
         .await
         .map_err(|e| ScanCallError::Decode(e.to_string()))
@@ -630,6 +673,16 @@ mod tests {
                 .to_owned(),
         };
         assert_eq!(http.user_message(), "AI provider failed");
+        let filtered = ScanCallError::Http {
+            status: 503,
+            detail: r#"{"error":{"code":"SERVICE_UNAVAILABLE","message":"AI provider failed: provider request failed (retryable=false): bedrock content_filtered (stopReason=content_filtered)"}}"#
+                .to_owned(),
+        };
+        assert_eq!(
+            filtered.user_message(),
+            "Bộ lọc an toàn AI từ chối phân tích nội dung này."
+        );
+        assert!(!filtered.user_message().contains('{'));
         let html = ScanCallError::Http {
             status: 502,
             detail: "<html>bad gateway</html>".to_owned(),

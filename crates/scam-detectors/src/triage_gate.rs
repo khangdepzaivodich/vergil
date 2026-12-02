@@ -17,8 +17,6 @@ const ROUTINE_TRUSTED_DOMAINS: &[&str] = &[
     "youtube.com",
     "youtu.be",
     "gmail.com",
-    "github.com",
-    "gitlab.com",
     "stackoverflow.com",
     "wikipedia.org",
     "microsoft.com",
@@ -50,7 +48,7 @@ const ROUTINE_TRUSTED_DOMAINS: &[&str] = &[
 ];
 
 /// Two-stage real-time browser triage filter:
-/// 1. Sub-millisecond local & community-list gate (skip internal/whitelisted, escalate lookalike/blacklist/HTTP).
+/// 1. Sub-millisecond local & server threat-list gate (skip internal/whitelisted, escalate lookalike/blacklist/HTTP).
 /// 2. Open-source **Laya System 1** (`/v1/systemone`) fast decision model for unfamiliar sites.
 pub struct TriageEngine {
     providers: Arc<ProviderManager>,
@@ -96,11 +94,11 @@ impl TriageEngine {
                 ThreatListKind::Blacklist => {
                     return Ok(TriageResponse {
                         should_scan: true,
-                        decision: TriageDecision::ScanCommunityBlacklist,
-                        source: TriageSource::CommunityList,
+                        decision: TriageDecision::ScanThreatBlacklist,
+                        source: TriageSource::ThreatList,
                         confidence: 0.96,
                         reason_vi: format!(
-                            "Tên miền {host} nằm trong danh sách cảnh báo cộng đồng Vergil."
+                            "Tên miền {host} nằm trong danh sách chặn của máy chủ Vergil."
                         ),
                         latency_ms: elapsed_ms(started),
                     });
@@ -108,11 +106,11 @@ impl TriageEngine {
                 ThreatListKind::Whitelist => {
                     return Ok(TriageResponse {
                         should_scan: false,
-                        decision: TriageDecision::SkipCommunityWhitelist,
-                        source: TriageSource::CommunityList,
+                        decision: TriageDecision::SkipThreatWhitelist,
+                        source: TriageSource::ThreatList,
                         confidence: 0.9,
                         reason_vi: format!(
-                            "Tên miền {host} thuộc danh sách tin cậy cộng đồng (bỏ qua)."
+                            "Tên miền {host} thuộc danh sách tin cậy của máy chủ Vergil (bỏ qua)."
                         ),
                         latency_ms: elapsed_ms(started),
                     });

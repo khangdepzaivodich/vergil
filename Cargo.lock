@@ -186,6 +186,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "scam-detectors",
+ "self-learning",
  "serde",
  "serde_json",
  "sha2",
@@ -2544,6 +2545,27 @@ checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
 dependencies = [
  "core-foundation-sys",
  "libc",
+]
+
+[[package]]
+name = "self-learning"
+version = "0.1.0"
+dependencies = [
+ "agent-harness",
+ "async-trait",
+ "chrono",
+ "metrics",
+ "regex",
+ "serde",
+ "serde_json",
+ "shared-contract",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]

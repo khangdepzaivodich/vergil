@@ -798,7 +798,7 @@ pub async fn sync_all_threat_pages(
     Ok(total_synced)
 }
 
-/// Spawns periodic incremental delta sync for community blacklist/whitelist entries (`US-24`).
+/// Spawns periodic incremental delta sync for Vergil server threat list entries (`US-24`).
 pub fn spawn_threat_sync(state: Arc<DesktopRuntimeState>) {
     if state.local_store().is_none() {
         return;
@@ -852,8 +852,8 @@ mod tests {
             explanation_vi: "Chi tiết".to_owned(),
             reasons_vi: vec!["Lý do".to_owned()],
             verify_questions: Vec::new(),
-            shareable_summary_vi: "Tóm tắt".to_owned(),
             agent_findings: Vec::new(),
+            applied_skills: Vec::new(),
             total_latency_ms: 100,
         }
     }
@@ -980,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn upserts_community_threats_tracks_cursor_and_matches_subdomains() {
+    fn upserts_synced_threats_tracks_cursor_and_matches_subdomains() {
         let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
         let t1 = Utc.with_ymd_and_hms(2026, 11, 23, 4, 10, 0).unwrap();
         let t2 = Utc.with_ymd_and_hms(2026, 11, 23, 5, 30, 0).unwrap();

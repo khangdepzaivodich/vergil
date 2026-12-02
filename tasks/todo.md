@@ -1,6 +1,6 @@
 # Tasks: Vergil Desktop Protection Completion (V1 Remaining Slices)
 
-> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (Code complete cho Tasks 1–9 + hàng đợi `VecDeque` + Recycle Bin xác nhận 2 bước + lưu ảnh chụp cục bộ SQLite + Bedrock Converse + Safe HTML Fetcher + UI Web Demo/Filter/Vitest + Backend harden; còn E2E live Checkpoint 2–3, NSIS `.exe`, và review Khang)**
+> Plan nguồn: [tasks/plan.md](./plan.md) · Trạng thái: **IN PROGRESS (Code complete cho Tasks 1–9 + hợp nhất Desktop-only + embedded backend & đóng gói NSIS `.exe` All-in-One + tab Kiểm tra hàng loạt + danh sách chặn/tin cậy trực tiếp + Self-Learning Loop + Universal Multi-Provider AI API Key & live model discovery + cảnh báo mất kết nối AI + README TheBigThree; còn E2E live Checkpoint 2–3 và review cuối)**
 
 ---
 

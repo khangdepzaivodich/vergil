@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod ipc;
+pub mod learning;
 pub mod progress;
 pub mod provider_config;
 pub mod redaction;
@@ -17,13 +18,26 @@ pub use ipc::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, DesktopIpcState, MonthlyStats,
     ProtectionMode, ProtectionStatus, ScanStartedEvent,
 };
+pub use learning::{
+    validate_skill_slug, AppliedSkillRef, EpisodeSearchHit, EpisodeSearchResponse,
+    LearningApprovalMode, LearningMemoriesResponse, LearningMemoryView, LearningOverviewResponse,
+    LearningProposalView, LearningRevisionView, LearningSettings, LearningSkillDetail,
+    LearningSkillSummary, LearningStorageMode, LearningTimelineEvent, LearningTriggerSource,
+    ManualTeachRequest, ManualTeachResponse, MemoryKind, ProposalDecisionRequest, ProposalImpact,
+    ProposalKind, ProposalStatus, RevisionTargetKind, RollbackResponse, SecurityRiskGrade,
+    SecurityScanFinding, SecurityScanReport, SkillOrigin, SkillScope, SkillStatus, TeachTargetKind,
+    TriggerReviewResponse, UpdateLearningSettingsRequest, UpdateMemoryRequest, UpdateSkillRequest,
+    MAX_GLOBAL_MEMORY_CHARS, MAX_SKILL_BODY_CHARS, MAX_SKILL_DESC_CHARS, MAX_SKILL_NAME_CHARS,
+    MAX_TEACH_LESSON_CHARS, MAX_USER_PROFILE_CHARS,
+};
 pub use progress::{AgentRunStatus, ScanProgressEvent};
 pub use provider_config::{
-    mask_api_key_hint, CliAuthStatus, CliHarnessStatus, CliLoginRequest, CliLoginResponse,
-    ConnectCliProviderRequest, ConnectCliProviderResponse, LayaModeDto, LayaTriageSettingsUpdate,
-    LayaTriageSettingsView, OpenAiCompatSettingsUpdate, OpenAiCompatSettingsView, ProviderKindDto,
-    ProviderSettingsResponse, TestProviderRequest, TestProviderResponse,
-    UpdateProviderSettingsRequest,
+    mask_api_key_hint, ApiFormatDto, CliAuthStatus, CliHarnessStatus, CliLoginRequest,
+    CliLoginResponse, ConnectCliProviderRequest, ConnectCliProviderResponse, LayaModeDto,
+    LayaTriageSettingsUpdate, LayaTriageSettingsView, ListProviderModelsRequest,
+    ListProviderModelsResponse, OpenAiCompatSettingsUpdate, OpenAiCompatSettingsView,
+    ProviderKindDto, ProviderModelOption, ProviderSettingsResponse, TestProviderRequest,
+    TestProviderResponse, UpdateProviderSettingsRequest,
 };
 pub use redaction::{build_safe_preview, redact_sensitive_text, redact_url_for_preview};
 pub use triage::{

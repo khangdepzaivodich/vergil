@@ -153,10 +153,8 @@ pub fn evaluate_url_prefilter(
                     safe_answer_hint_vi: "Hãy tắt ngay phần mềm điều khiển từ xa trước khi thực hiện mọi giao dịch tài chính.".to_owned(),
                 },
             ],
-            shareable_summary_vi: format!(
-                "[Vergil] CẢNH BÁO KHẨN (99/100): Phát hiện {tools_label} đang chạy cùng lúc với trang {host}. Khuyến nghị tắt ngay điều khiển từ xa và không nhập OTP/mật khẩu."
-            ),
             agent_findings: Vec::new(),
+            applied_skills: Vec::new(),
             total_latency_ms: elapsed_ms,
         };
         return LocalPrefilterOutcome::RemoteAccessUrgent { report };
@@ -167,7 +165,7 @@ pub fn evaluate_url_prefilter(
             ThreatListKind::Blacklist => {
                 let preview = redact_url_for_preview(url);
                 let reason = entry.reason_vi.clone().unwrap_or_else(|| {
-                    "Tên miền nằm trong danh sách cảnh báo lừa đảo cộng đồng.".to_owned()
+                    "Tên miền nằm trong danh sách chặn của hệ thống Vergil.".to_owned()
                 });
                 let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
                 let report = ScanReport {
@@ -180,11 +178,11 @@ pub fn evaluate_url_prefilter(
                     risk_score: 95,
                     recommended_action: RecommendedAction::OverlayBlock,
                     headline_vi: format!(
-                        "Cảnh báo nguy hiểm: {} thuộc danh sách chặn cộng đồng",
+                        "Cảnh báo nguy hiểm: {} thuộc danh sách chặn Vergil",
                         entry.indicator_value
                     ),
                     explanation_vi: format!(
-                        "Tên miền {} đã bị cộng đồng cảnh báo và đồng bộ cục bộ: {reason}",
+                        "Tên miền {} nằm trong danh sách chặn đã đồng bộ trên máy: {reason}",
                         entry.indicator_value
                     ),
                     reasons_vi: vec![
@@ -194,25 +192,22 @@ pub fn evaluate_url_prefilter(
                     verify_questions: vec![
                         VerifyQuestion {
                             question_vi: "Bạn nhận được đường link này từ tin nhắn lạ hay lời mời nhận thưởng/xác minh gấp?".to_owned(),
-                            safe_answer_hint_vi: "Không đăng nhập hoặc nhập OTP trên các tên miền đã bị cộng đồng gắn cờ.".to_owned(),
+                            safe_answer_hint_vi: "Không đăng nhập hoặc nhập OTP trên các tên miền nằm trong danh sách chặn của hệ thống.".to_owned(),
                         },
                         VerifyQuestion {
                             question_vi: "Bạn đã kiểm tra lại địa chỉ chính thức bằng cách tự mở ứng dụng/trang chủ thay vì bấm link chưa?".to_owned(),
                             safe_answer_hint_vi: "Luôn truy cập trực tiếp từ ứng dụng chính thức hoặc bookmark tin cậy.".to_owned(),
                         },
                     ],
-                    shareable_summary_vi: format!(
-                        "[Vergil] Cảnh báo NGUY HIỂM (95/100) với {}: tên miền nằm trong danh sách chặn cộng đồng. Tuyệt đối KHÔNG nhập thông tin.",
-                        entry.indicator_value
-                    ),
                     agent_findings: Vec::new(),
+                    applied_skills: Vec::new(),
                     total_latency_ms: elapsed_ms,
                 };
                 return LocalPrefilterOutcome::BlockBlacklisted { report };
             }
             ThreatListKind::Whitelist => {
                 let reason_vi = entry.reason_vi.unwrap_or_else(|| {
-                    "Tên miền nằm trong danh sách an toàn cộng đồng.".to_owned()
+                    "Tên miền nằm trong danh sách tin cậy của hệ thống Vergil.".to_owned()
                 });
                 return LocalPrefilterOutcome::AllowWhitelisted { reason_vi };
             }

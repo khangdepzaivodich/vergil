@@ -1,3 +1,4 @@
+use crate::learning::AppliedSkillRef;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -191,8 +192,9 @@ pub struct ScanReport {
     pub explanation_vi: String,
     pub reasons_vi: Vec<String>,
     pub verify_questions: Vec<VerifyQuestion>,
-    pub shareable_summary_vi: String,
     pub agent_findings: Vec<AgentFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_skills: Vec<AppliedSkillRef>,
     pub total_latency_ms: u32,
 }
 

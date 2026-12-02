@@ -68,6 +68,12 @@ pub fn detect_source_chat_app(
         Some("Messenger")
     } else if has("viber") {
         Some("Viber")
+    } else if has("discord") {
+        Some("Discord")
+    } else if has("teams") {
+        Some("Microsoft Teams")
+    } else if has("slack") {
+        Some("Slack")
     } else {
         None
     }
@@ -423,6 +429,18 @@ mod tests {
         assert_eq!(
             detect_source_chat_app("Viber.exe", "Viber", "Viber"),
             Some("Viber")
+        );
+        assert_eq!(
+            detect_source_chat_app("Discord.exe", "Discord", "#general - Discord"),
+            Some("Discord")
+        );
+        assert_eq!(
+            detect_source_chat_app("ms-teams.exe", "Microsoft Teams", "Chat | Teams"),
+            Some("Microsoft Teams")
+        );
+        assert_eq!(
+            detect_source_chat_app("slack.exe", "Slack", "Slack | general"),
+            Some("Slack")
         );
         assert_eq!(
             detect_source_chat_app("Code.exe", "Visual Studio Code", "main.rs"),

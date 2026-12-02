@@ -1,0 +1,31 @@
+{
+  "summary": {
+    "skillId": "vn-fake-authority-vneid-apk",
+    "name": "Giả danh Công an / VNeID dụ cài APK",
+    "description": "Phát hiện kịch bản giả danh công an, thuế, VNeID ép cài tệp APK hoặc truy cập link lạ.",
+    "targetAgents": ["CONTENT_CHAT", "EXPLAINER"],
+    "channels": ["CHAT_TEXT", "CHAT_IMAGE", "WEB_URL"],
+    "triggerKeywords": ["vneid", "dinh danh dien tu", "cai dat apk", "cong an"],
+    "triggerSignals": ["IMPERSONATION_AUTHORITY", "MALICIOUS_APP_INSTALL"],
+    "domainPatterns": ["vneid-", "dichvucong-"],
+    "scope": "GLOBAL",
+    "origin": "SEED",
+    "status": "ACTIVE",
+    "version": 1,
+    "confidence": 0.92,
+    "hitCount": 4,
+    "lastHitAt": "2026-12-01T09:15:00Z",
+    "updatedAt": "2026-12-01T09:00:00Z"
+  },
+  "bodyMd": "## Quy trình nhận diện\n1. Kiểm tra dấu hiệu giả danh cán bộ công an, cục thuế hoặc yêu cầu cập nhật VNeID mức 2.\n2. Cảnh báo mạnh nếu gửi kèm đường dẫn tải `.apk` ngoài Google Play.",
+  "revisions": [
+    {
+      "revisionId": "3f9a1b2c-4d5e-4f6a-8b7c-9d0e1f2a3b4c",
+      "targetKind": "SKILL",
+      "targetKey": "vn-fake-authority-vneid-apk",
+      "version": 1,
+      "summaryVi": "Khởi tạo kỹ năng hạt giống.",
+      "createdAt": "2026-12-01T09:00:00Z"
+    }
+  ]
+}

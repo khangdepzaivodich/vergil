@@ -72,7 +72,6 @@
           "safeAnswerHintVi": "Chỉ kiểm tra thông báo ngay bên trong ứng dụng chính thức."
         }
       ],
-      "shareableSummaryVi": "[Vergil] Cảnh báo NGUY HIỂM (94/100) với link momo-vn.com: nghi giả mạo MoMo và đòi mã OTP. Khuyến nghị KHÔNG nhập thông tin và hỏi lại người thân/tổng đài chính thức.",
       "agentFindings": [
         {
           "agent": "DOMAIN",

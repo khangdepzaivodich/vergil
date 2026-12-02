@@ -9,7 +9,7 @@ pub use cli_harness::{
     spawn_cli_login, unwrap_cli_response_text, CliHarnessKind, CliHarnessProvider,
 };
 pub use manager::{from_provider_dto, is_binary_available, to_provider_dto, ProviderManager};
-pub use openai_compat::OpenAiCompatibleProvider;
+pub use openai_compat::{discover_provider_models, OpenAiCompatibleProvider};
 pub use registry::ProviderRegistry;
 pub use store::{
     default_settings_path, load_persisted_settings, save_persisted_settings,
@@ -77,7 +77,7 @@ impl LlmRequest {
             images: Vec::new(),
             json_schema: None,
             use_vision_model: false,
-            max_tokens: 512,
+            max_tokens: 768,
             temperature: 0.1,
             timeout,
         }

@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell, RwLock, Semaphore};
 use url::Url;
 
-const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_millis(750);
+const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_millis(1_200);
 const MIN_REMAINING_AFTER_FETCH: Duration = Duration::from_millis(850);
 const MIN_FETCH_BUDGET: Duration = Duration::from_millis(120);
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_millis(250);
-const MAX_HTML_FETCH_BYTES: usize = 48_000;
+const MAX_HTML_FETCH_BYTES: usize = 200_000;
 const MAX_VISIBLE_TEXT_CHARS: usize = 4_000;
 const MAX_FORM_SNIPPET_CHARS: usize = 4_000;
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -38,6 +38,7 @@ pub struct FetchedPage {
     pub title: Option<String>,
     pub visible_text: String,
     pub form_html_snippet: Option<String>,
+    pub external_links_summary: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -256,7 +257,7 @@ impl PageFetcher {
         }
 
         let html = String::from_utf8_lossy(&body);
-        Some(extract_page_signals(&html))
+        Some(extract_page_signals_for_host(&html, parsed.host_str()))
     }
 
     async fn verify_resolved_dns_is_public(&self, parsed: &Url, remaining: Duration) -> bool {
@@ -301,15 +302,24 @@ fn normalize_cache_key(parsed: &Url) -> String {
 /// HTML snippet from raw HTML without external parser dependencies.
 #[must_use]
 pub fn extract_page_signals(raw_html: &str) -> FetchedPage {
+    extract_page_signals_for_host(raw_html, None)
+}
+
+/// Variant of `extract_page_signals` that knows the target `page_host` so external redirect,
+/// popup, banner, and iframe destinations can be summarized for `ContentAgent`.
+#[must_use]
+pub fn extract_page_signals_for_host(raw_html: &str, page_host: Option<&str>) -> FetchedPage {
     let cleaned = strip_ignored_blocks(raw_html);
     let title = extract_title(&cleaned);
     let form_html_snippet = extract_form_snippet(&cleaned);
     let visible_text = extract_visible_text(&cleaned);
+    let external_links_summary = extract_external_links_summary(&cleaned, page_host);
 
     FetchedPage {
         title,
         visible_text,
         form_html_snippet,
+        external_links_summary,
     }
 }
 
@@ -443,6 +453,7 @@ fn extract_form_snippet(cleaned_html: &str) -> Option<String> {
                 i = tag_end;
                 continue;
             }
+            break;
         }
 
         if form_depth > 0 || text_tag_depth > 0 {
@@ -460,7 +471,11 @@ fn extract_form_snippet(cleaned_html: &str) -> Option<String> {
                     out.push('\n');
                 }
             }
-            i = next_tag;
+            i = if next_tag > i {
+                next_tag
+            } else {
+                next_utf8_boundary(cleaned_html, i)
+            };
         } else {
             i = next_utf8_boundary(cleaned_html, i);
         }
@@ -627,6 +642,160 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+fn is_external_http_host(raw_url: &str, page_host: Option<&str>) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())?;
+    if let Some(base) = page_host
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+    {
+        if host == base
+            || host.ends_with(&format!(".{base}"))
+            || base.ends_with(&format!(".{host}"))
+        {
+            return None;
+        }
+    }
+    Some(host)
+}
+
+fn extract_external_links_summary(cleaned_html: &str, page_host: Option<&str>) -> Option<String> {
+    const MAX_EXTERNAL_HOSTS: usize = 16;
+    const MAX_SUMMARY_CHARS: usize = 900;
+
+    let bytes = cleaned_html.as_bytes();
+    let mut i = 0;
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut total_external_links = 0usize;
+    let mut blank_target_count = 0usize;
+    let mut external_iframe_count = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i = next_utf8_boundary(cleaned_html, i);
+            continue;
+        }
+
+        let Some(gt_rel) = bytes[i + 1..].iter().position(|&b| b == b'>') else {
+            break;
+        };
+        let tag_end = i + 1 + gt_rel + 1;
+        let inner = cleaned_html[i + 1..i + 1 + gt_rel].trim();
+        let name_raw = inner
+            .trim_start_matches('/')
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if inner.starts_with('/') || !matches!(name_raw.as_str(), "a" | "iframe") {
+            i = tag_end;
+            continue;
+        }
+
+        let after_name = inner
+            .get(name_raw.len()..)
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .trim();
+        let attrs = parse_attributes(after_name);
+
+        let attr_val = |target_key: &str| -> Option<String> {
+            attrs
+                .iter()
+                .find(|(k, _)| k == target_key)
+                .map(|(_, v)| decode_basic_entities(v))
+        };
+
+        if name_raw == "iframe" {
+            if let Some(src) = attr_val("src") {
+                if let Some(host) = is_external_http_host(&src, page_host) {
+                    external_iframe_count += 1;
+                    total_external_links += 1;
+                    let label = attr_val("title")
+                        .map(|t| truncate_chars(&collapse_whitespace(&t), 60))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "iframe ngoài".to_owned());
+                    if entries.len() < MAX_EXTERNAL_HOSTS
+                        && !entries.iter().any(|(h, _)| h == &host)
+                    {
+                        entries.push((host, label));
+                    }
+                }
+            }
+            i = tag_end;
+            continue;
+        }
+
+        // `<a>` tag
+        let mut next_pos = tag_end;
+        let mut inner_text = String::new();
+        if !inner.ends_with('/') {
+            if let Some(close_start) = find_closing_tag_start(bytes, tag_end, "a") {
+                let raw_anchor_body = &cleaned_html[tag_end..close_start];
+                inner_text =
+                    collapse_whitespace(&decode_basic_entities(&strip_tags(raw_anchor_body)));
+                next_pos = find_closing_tag_end(bytes, close_start, "a");
+            }
+        }
+
+        if let Some(href) = attr_val("href") {
+            if let Some(host) = is_external_http_host(&href, page_host) {
+                total_external_links += 1;
+                if attr_val("target").is_some_and(|t| t.trim().eq_ignore_ascii_case("_blank")) {
+                    blank_target_count += 1;
+                }
+                let fallback_label = attr_val("title")
+                    .or_else(|| attr_val("aria-label"))
+                    .unwrap_or_default();
+                let raw_label = if inner_text.is_empty() {
+                    fallback_label
+                } else {
+                    inner_text
+                };
+                let label = truncate_chars(&collapse_whitespace(&raw_label), 60);
+                if entries.len() < MAX_EXTERNAL_HOSTS && !entries.iter().any(|(h, _)| h == &host) {
+                    entries.push((host, label));
+                }
+            }
+        }
+
+        i = if next_pos > i {
+            next_pos
+        } else {
+            next_utf8_boundary(cleaned_html, i)
+        };
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let mut out = format!(
+        "[Liên kết/Banner ngoài trang: {total_external_links} liên kết tới {} tên miền ngoài, {blank_target_count} mở tab mới, {external_iframe_count} iframe]",
+        entries.len()
+    );
+    for (host, label) in entries {
+        let line = if label.is_empty() {
+            format!("\n- {host}")
+        } else {
+            format!("\n- {host}: {label}")
+        };
+        if out.chars().count() + line.chars().count() > MAX_SUMMARY_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+
+    Some(out)
 }
 
 fn next_utf8_boundary(s: &str, idx: usize) -> usize {
@@ -829,7 +998,7 @@ mod tests {
 
         let large_html = format!(
             "<html><head><title>Large Page</title></head><body><p>{}</p></body></html>",
-            "a ".repeat(40_000)
+            "a ".repeat(120_000)
         );
         Mock::given(method("GET"))
             .and(path("/huge"))
@@ -919,6 +1088,7 @@ mod tests {
                 model: "test-model".to_owned(),
                 vision_model: Some("test-vision".to_owned()),
                 use_json_schema_format: false,
+                ..OpenAiCompatConfig::default()
             },
             ..HarnessConfig::default()
         };
@@ -950,6 +1120,7 @@ mod tests {
             request: &req,
             sanitized_preview: &url,
             deadline_remaining: Duration::from_secs(3),
+            learning_context: None,
         };
 
         let (content_res, form_res) =
@@ -960,6 +1131,82 @@ mod tests {
         assert!(content_finding.score >= 80);
         assert!(form_finding.score >= 80);
         assert!(form_finding.signals.iter().any(|s| s == "OTP_FORM_FIELD"));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_form_snippet_terminates_on_unclosed_truncated_tag_inside_form(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let html = "<form action=\"/verify\"><label>OTP</label><input type=\"password\" name=\"otp\"><div class=\"truncated-at-48kb";
+        let signals = extract_page_signals(html);
+        let snippet = signals
+            .form_html_snippet
+            .ok_or("truncated trailing tag inside form should still produce snippet")?;
+        assert!(snippet.contains("<form action=\"/verify\">"));
+        assert!(snippet.contains("<input type=\"password\" name=\"otp\" />"));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_page_signals_for_host_summarizes_external_banner_and_iframe_links(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let html = concat!(
+            "<html><body>",
+            "<a href=\"https://movie-site.example/phim-1\">Xem tap 1</a>",
+            "<a href=\"https://bet88vip.top/register?ref=popup123\" target=\"_blank\">Cuoc the thao nhan thuong 100%</a>",
+            "<iframe src=\"https://nohu99.vip/banner?uid=secret\" title=\"Banner no hu\"></iframe>",
+            "</body></html>"
+        );
+        let signals = super::extract_page_signals_for_host(html, Some("movie-site.example"));
+        let summary = signals
+            .external_links_summary
+            .ok_or("expected external link summary")?;
+        assert!(summary.contains("bet88vip.top"));
+        assert!(summary.contains("nohu99.vip"));
+        assert!(summary.contains("1 mở tab mới"));
+        assert!(summary.contains("1 iframe"));
+        assert!(!summary.contains("movie-site.example"));
+        assert!(!summary.contains("ref=popup123"));
+        assert!(!summary.contains("uid=secret"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wiremock_fetches_footer_external_links_beyond_48kb(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        let padding = "<div class=\"item\">Noi dung danh muc phan mem</div>".repeat(2_200);
+        assert!(padding.len() > 100_000);
+
+        let html = format!(
+            "<html><head><title>Kho phan mem</title></head><body>{padding}<footer><a href='https://789pp.store/' title='789p' target='_blank'>789p</a> | <a href='https://trangtk88.com/' title='tk88' target='_blank'>tk88</a></footer></body></html>"
+        );
+        Mock::given(method("GET"))
+            .and(path("/deep-footer"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(html.into_bytes(), "text/html; charset=utf-8"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let fetcher = PageFetcher::new_for_local_wiremock();
+        let page = fetcher
+            .fetch_public_page(
+                &format!("{}/deep-footer", server.uri()),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok_or("expected deep page fetch to succeed")?;
+
+        let summary = page
+            .external_links_summary
+            .ok_or("expected footer external links summary beyond 48KB")?;
+        assert!(summary.contains("789pp.store"));
+        assert!(summary.contains("789p"));
+        assert!(summary.contains("trangtk88.com"));
+        assert!(summary.contains("tk88"));
         Ok(())
     }
 }
