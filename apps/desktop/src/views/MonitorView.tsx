@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Globe,
   Loader2,
+  RotateCcw,
   ScanSearch,
   ShieldCheck,
   ShieldOff,
@@ -19,6 +20,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  isTauriRuntime,
   type ActiveBrowserSnapshot,
   type BrowserActivityEvent,
   type DesktopControlClient,
@@ -123,6 +125,8 @@ export function MonitorView({
   const [activity, setActivity] = useState<BrowserActivityEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterCategory>("ALL");
+  const [resettingWebsites, setResettingWebsites] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const imageCacheRef = useRef<Map<string, string | null>>(new Map());
 
   useEffect(() => {
@@ -143,11 +147,15 @@ export function MonitorView({
     if (!desktopClient) return;
     let active = true;
 
+    const inTauri = isTauriRuntime();
+
     void Promise.all([
       desktopClient.getProtectionStatus(),
       desktopClient.getActiveBrowser(),
       desktopClient.getRecentActivity(),
-      invoke<ScanErrorPayload | null>("get_pending_scan_error").catch(() => null),
+      inTauri
+        ? invoke<ScanErrorPayload | null>("get_pending_scan_error").catch(() => null)
+        : Promise.resolve(null),
     ])
       .then(([st, browser, recent, pendingErr]) => {
         if (!active) return;
@@ -157,6 +165,12 @@ export function MonitorView({
         if (pendingErr) setScanErrorBanner(pendingErr);
       })
       .catch(() => {});
+
+    if (!inTauri) {
+      return () => {
+        active = false;
+      };
+    }
 
     const cleanups: Array<() => void> = [];
 
@@ -214,6 +228,31 @@ export function MonitorView({
     if (!desktopClient) return;
     const next = await desktopClient.setProtectionMode(mode);
     setStatus(next);
+  }
+
+  async function handleResetScannedWebsites() {
+    if (!desktopClient || resettingWebsites) return;
+    setResettingWebsites(true);
+    setResetNotice(null);
+    try {
+      await desktopClient.resetScannedWebsites();
+      setActivity([]);
+      setSelectedId(null);
+      setLatestSpecialScan(null);
+      lastSpecialScanCache = null;
+      setScanErrorBanner(null);
+      setResetNotice(
+        "Đã đặt lại danh sách trang web đã quét. Mở hoặc tải lại trang để Vergil quét từ đầu.",
+      );
+    } catch (err: unknown) {
+      setResetNotice(
+        err instanceof Error
+          ? err.message
+          : "Không thể đặt lại danh sách trang web đã quét.",
+      );
+    } finally {
+      setResettingWebsites(false);
+    }
   }
 
   // 1. Metrics calculations
@@ -517,8 +556,40 @@ export function MonitorView({
             >
               Đã bỏ qua ({activity.filter((a) => a.scanReport === undefined && a.scanError === undefined).length})
             </button>
+            {desktopClient && (
+              <button
+                type="button"
+                disabled={resettingWebsites}
+                onClick={() => void handleResetScannedWebsites()}
+                title="Xóa cache URL 5 phút, host đã chặn 24h và danh sách bỏ qua 15 phút để quét lại từ đầu"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                <RotateCcw
+                  className={`h-3 w-3 ${resettingWebsites ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{resettingWebsites ? "Đang đặt lại..." : "Đặt lại trang đã quét"}</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {resetNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200"
+          >
+            <span>{resetNotice}</span>
+            <button
+              type="button"
+              aria-label="Đóng thông báo đặt lại"
+              onClick={() => setResetNotice(null)}
+              className="cursor-pointer rounded p-0.5 text-emerald-600 hover:bg-emerald-100 dark:text-emerald-300"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {filteredActivity.length === 0 ? (
           <div

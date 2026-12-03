@@ -2,9 +2,9 @@ use agent_harness::{HarnessConfig, OpenAiCompatConfig, ProviderManager};
 use chrono::Utc;
 use self_learning::{LearningConfig, LearningEvent, SelfLearningEngine};
 use shared_contract::{
-    AgentFinding, AgentKind, FeedbackVerdict, LearningApprovalMode, ManualTeachRequest,
-    ProposalDecisionRequest, ProposalStatus, RecommendedAction, RiskLevel, ScanChannel, ScanInput,
-    ScanReport, ScanRequest, UpdateLearningSettingsRequest, SCHEMA_VERSION,
+    AgentFinding, AgentKind, ApiFormatDto, FeedbackVerdict, LearningApprovalMode,
+    ManualTeachRequest, ProposalDecisionRequest, ProposalStatus, RecommendedAction, RiskLevel,
+    ScanChannel, ScanInput, ScanReport, ScanRequest, UpdateLearningSettingsRequest, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -318,6 +318,167 @@ async fn auto_apply_safe_applies_low_impact_but_holds_false_positive_and_blocks_
         .approve_proposal(poison_prop.proposal_id, &ProposalDecisionRequest::default())
         .await;
     assert!(approve_err.is_err());
+
+    Ok(())
+}
+
+fn bedrock_provider_manager(
+    base_url: &str,
+) -> Result<Arc<ProviderManager>, Box<dyn std::error::Error>> {
+    let cfg = HarnessConfig {
+        openai_compat: OpenAiCompatConfig {
+            base_url: format!("{}/bedrock-runtime.mock", base_url.trim_end_matches('/')),
+            api_key: "bedrock-api-key-test".to_owned(),
+            model: "test-model".to_owned(),
+            vision_model: None,
+            api_format: ApiFormatDto::BedrockConverse,
+            use_json_schema_format: false,
+        },
+        ..HarnessConfig::default()
+    };
+    Ok(Arc::new(ProviderManager::new(cfg)?))
+}
+
+#[tokio::test]
+async fn review_retries_sanitized_and_degrades_cleanly_on_bedrock_content_filtered() -> TestResult {
+    // Case A: First Bedrock call returns content_filtered, sanitized telemetry retry succeeds.
+    let temp_a = TempDir::new()?;
+    let server_a = MockServer::start().await;
+
+    let proposal_json = serde_json::json!({
+        "shouldLearn": true,
+        "skipReasonVi": null,
+        "proposals": [{
+            "kind": "CREATE_SKILL",
+            "targetKey": "vn-brand-taxonomy-guard",
+            "scope": "GLOBAL",
+            "impactLevel": "LOW",
+            "titleVi": "Bổ sung nhận diện giả mạo thương hiệu số",
+            "rationaleVi": "Khái quát từ telemetry độ phân tán agent cao.",
+            "skill": {
+                "name": "Nhận diện giả mạo thương hiệu số",
+                "description": "Kiểm tra chéo tên miền lạ và dấu hiệu khẩn cấp.",
+                "targetAgents": ["CONTENT_CHAT", "EXPLAINER"],
+                "channels": ["WEB_URL"],
+                "triggerKeywords": ["xac minh", "uu dai"],
+                "triggerSignals": ["LOOKALIKE_DOMAIN"],
+                "domainPatterns": [],
+                "bodyMd": "## Quy trình\n1. Đối chiếu tên miền chính thức.\n2. Giải thích rõ dấu hiệu bất thường.",
+                "confidence": 0.88
+            }
+        }]
+    });
+
+    Mock::given(method("POST"))
+        .and(path("/bedrock-runtime.mock/model/test-model/converse"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "output": { "message": { "content": [{ "text": "Blocked" }] } },
+            "stopReason": "content_filtered"
+        })))
+        .up_to_n_times(1)
+        .mount(&server_a)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/bedrock-runtime.mock/model/test-model/converse"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "output": { "message": { "content": [{ "text": proposal_json.to_string() }] } },
+            "stopReason": "end_turn"
+        })))
+        .mount(&server_a)
+        .await;
+
+    let engine_a = SelfLearningEngine::new(
+        LearningConfig {
+            learning_dir: temp_a.0.clone(),
+            min_distill_interval: Duration::ZERO,
+            ..LearningConfig::default()
+        },
+        bedrock_provider_manager(&server_a.uri())?,
+        None,
+    );
+    engine_a.hydrate().await?;
+
+    let req_a = ScanRequest {
+        client_id: Some(Uuid::new_v4()),
+        channel: ScanChannel::WebUrl,
+        input: ScanInput::Url {
+            url: "https://momo-qua-tang-demo.xyz/claim".to_owned(),
+            page_title: None,
+            html_snippet: None,
+            extracted_text: None,
+            screenshot_base64: None,
+            active_remote_tools: Vec::new(),
+        },
+        client_latency_ms: None,
+    };
+    let report_a = ScanReport {
+        schema_version: SCHEMA_VERSION.to_owned(),
+        scan_id: Uuid::new_v4(),
+        created_at: Utc::now(),
+        channel: ScanChannel::WebUrl,
+        target_preview: "https://momo-qua-tang-demo.xyz/claim".to_owned(),
+        risk_level: RiskLevel::Critical,
+        risk_score: 92,
+        recommended_action: RecommendedAction::OverlayBlock,
+        headline_vi: "Cảnh báo giả mạo".to_owned(),
+        explanation_vi: "Dấu hiệu giả mạo.".to_owned(),
+        reasons_vi: vec!["Tên miền gần giống".to_owned()],
+        verify_questions: Vec::new(),
+        agent_findings: vec![AgentFinding {
+            agent: AgentKind::Domain,
+            score: 92,
+            confidence: 0.9,
+            signals: vec!["LOOKALIKE_DOMAIN".to_owned()],
+            summary_vi: "Nghi giả mạo.".to_owned(),
+            latency_ms: 80,
+            timed_out: false,
+        }],
+        applied_skills: Vec::new(),
+        total_latency_ms: 100,
+    };
+    let ep_a = self_learning::LearningWorker::build_episode_from_scan(&req_a, &report_a);
+    engine_a
+        .worker()
+        .process_event(LearningEvent::ScanCompleted(ep_a))
+        .await;
+
+    let res_a = engine_a.trigger_review_now().await?;
+    assert_eq!(res_a.reviewed_episodes, 1);
+    assert_eq!(res_a.created_proposals, 1);
+
+    // Case B: Both primary and sanitized retry return content_filtered -> degrades cleanly (no 503).
+    let temp_b = TempDir::new()?;
+    let server_b = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/bedrock-runtime.mock/model/test-model/converse"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "output": { "message": { "content": [{ "text": "Blocked" }] } },
+            "stopReason": "content_filtered"
+        })))
+        .mount(&server_b)
+        .await;
+
+    let engine_b = SelfLearningEngine::new(
+        LearningConfig {
+            learning_dir: temp_b.0.clone(),
+            min_distill_interval: Duration::ZERO,
+            ..LearningConfig::default()
+        },
+        bedrock_provider_manager(&server_b.uri())?,
+        None,
+    );
+    engine_b.hydrate().await?;
+
+    let ep_b = self_learning::LearningWorker::build_episode_from_scan(&req_a, &report_a);
+    engine_b
+        .worker()
+        .process_event(LearningEvent::ScanCompleted(ep_b))
+        .await;
+
+    let res_b = engine_b.trigger_review_now().await?;
+    assert_eq!(res_b.reviewed_episodes, 1);
+    assert_eq!(res_b.created_proposals, 0);
 
     Ok(())
 }

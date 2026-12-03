@@ -297,6 +297,7 @@ describe("HistoryView", () => {
       getLocalScanImage: vi.fn(async () => null),
       deleteLocalScan: vi.fn(async () => true),
       clearLocalHistory: vi.fn(async () => 1),
+      resetScannedWebsites: vi.fn(async () => {}),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath: vi.fn(),
@@ -373,6 +374,7 @@ describe("HistoryView", () => {
       getLocalScanImage: getLocalScanImageMock,
       deleteLocalScan: vi.fn(async () => true),
       clearLocalHistory: vi.fn(async () => 1),
+      resetScannedWebsites: vi.fn(async () => {}),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath: vi.fn(),
@@ -439,6 +441,7 @@ describe("HistoryView", () => {
       getLocalScanImage: vi.fn(async () => null),
       deleteLocalScan: deleteLocalScanMock,
       clearLocalHistory: clearLocalHistoryMock,
+      resetScannedWebsites: vi.fn(async () => {}),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath: vi.fn(),
@@ -493,5 +496,71 @@ describe("MonitorView (fallback without desktop runtime)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Mở Kiểm tra" }));
     expect(onOpenScanner).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets scanned websites caches and clears monitor activity list", async () => {
+    const client = makeMockClient();
+    const resetScannedWebsitesMock = vi.fn(async () => {});
+    const report = makeReport({
+      targetPreview: "https://momo-vn.com/qua",
+    });
+    const desktopClient = {
+      ...client,
+      runtime: "TAURI_DESKTOP" as const,
+      getProtectionStatus: vi.fn(async () => ({
+        isEnabled: true,
+        mode: "STRICT_GUARD" as const,
+        backendConnected: true,
+      })),
+      setProtectionEnabled: vi.fn(),
+      setProtectionMode: vi.fn(),
+      resolveAlert: vi.fn(),
+      getMonthlyStats: vi.fn(),
+      getLocalScanImage: vi.fn(async () => null),
+      deleteLocalScan: vi.fn(),
+      clearLocalHistory: vi.fn(),
+      resetScannedWebsites: resetScannedWebsitesMock,
+      getActiveBrowser: vi.fn(async () => null),
+      getRecentActivity: vi.fn(async () => [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          observedAt: "2026-12-03T10:00:00Z",
+          browserName: "Microsoft Edge",
+          windowTitle: "MoMo Demo",
+          url: "https://momo-vn.com/qua",
+          host: "momo-vn.com",
+          triage: {
+            shouldScan: true,
+            decision: "SCAN_UNTRUSTED_UNKNOWN" as const,
+            source: "LAYA_SYSTEM_ONE" as const,
+            confidence: 0.95,
+            reasonVi: "Giả mạo MoMo",
+            latencyMs: 12,
+          },
+          scanReport: report,
+        },
+      ]),
+      scanLocalFilePath: vi.fn(),
+      scanManualImage: vi.fn(),
+      trashLocalFile: vi.fn(),
+    } satisfies DesktopControlClient;
+
+    render(
+      <MonitorView
+        client={client}
+        desktopClient={desktopClient}
+        onOpenProviders={() => {}}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("momo-vn.com")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại trang đã quét" }));
+
+    await waitFor(() => expect(resetScannedWebsitesMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByText(/Đã đặt lại danh sách trang web đã quét/)).toBeTruthy(),
+    );
+    expect(screen.queryByText("momo-vn.com")).toBeNull();
   });
 });
