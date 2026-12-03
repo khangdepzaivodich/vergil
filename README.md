@@ -235,3 +235,4 @@ pnpm run build:exe
    - **CLI Harness Adapters (tùy chọn):** Hỗ trợ kết nối cục bộ với `claude`, `codex`, hoặc `agy` CLI khi không dùng HTTP API Key.
 2. **Công cụ AI hỗ trợ phát triển (Development):**
    - **Google Antigravity (Gemini):** Hỗ trợ gợi ý kiến trúc, rà soát mã nguồn, tối ưu giao diện và viết test tự động trong quá trình phát triển *(mọi mã nguồn đều được đội TheBigThree kiểm tra, chỉnh sửa và kiểm chứng bằng bộ test tự động)*.
+   - **Kiro (AWS):** Hỗ trợ rà soát tiến độ và kiểm chứng tính năng bằng cách chạy thử thực tế, sửa lỗi CLI harness, xây dựng luồng hiển thị tiến độ quét, tích hợp Laya cho tin nhắn chat, vá lỗ hổng phụ thuộc và viết test tự động *(mọi mã nguồn đều được đội TheBigThree kiểm tra, chỉnh sửa và kiểm chứng bằng bộ test tự động)*.
