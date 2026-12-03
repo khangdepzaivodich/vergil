@@ -6,7 +6,7 @@ use crate::provider::cli_harness::{
 };
 use crate::provider::openai_compat::discover_provider_models;
 use crate::provider::store::{
-    default_settings_path, load_persisted_settings, save_persisted_settings,
+    default_settings_path, load_persisted_secrets, load_persisted_settings, save_persisted_settings,
 };
 use crate::provider::{LlmProvider, LlmRequest, ProviderRegistry};
 use crate::triage::{
@@ -93,12 +93,18 @@ impl ProviderManager {
         persistence_path: Option<PathBuf>,
     ) -> Result<Self, HarnessError> {
         if let Some(path) = &persistence_path {
+            let mut candidate = config.clone();
+            let mut changed = false;
             if let Some(persisted) = load_persisted_settings(path) {
-                let mut candidate = config.clone();
                 persisted.apply_to(&mut candidate);
-                if candidate.validate().is_ok() {
-                    config = candidate;
-                }
+                changed = true;
+            }
+            if let Some(secrets) = load_persisted_secrets(path) {
+                secrets.apply_to(&mut candidate);
+                changed = true;
+            }
+            if changed && candidate.validate().is_ok() {
+                config = candidate;
             }
         }
         let registry = Arc::new(ProviderRegistry::from_config(&config)?);

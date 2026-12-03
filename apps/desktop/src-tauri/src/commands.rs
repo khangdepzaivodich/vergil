@@ -1,5 +1,6 @@
-use crate::local_store::LocalStore;
+use crate::local_store::{BlockedHostEntry, LocalStore, BLOCKED_HOST_TTL_SECS};
 use base64::Engine;
+use chrono::Utc;
 use shared_contract::{
     ActiveBrowserSnapshot, AlertUserAction, BrowserActivityEvent, FeedbackRequest,
     FeedbackResponse, MonthlyStats, PaginatedResult, ProtectionMode, ProtectionStatus, ScanChannel,
@@ -63,7 +64,7 @@ pub struct DesktopRuntimeState {
     active_browser: Mutex<Option<ActiveBrowserSnapshot>>,
     recent_activity: Mutex<VecDeque<BrowserActivityEvent>>,
     temp_allowed_hosts: Mutex<HashMap<String, Instant>>,
-    blocked_hosts: Mutex<HashMap<String, ScanReport>>,
+    blocked_hosts: Mutex<HashMap<String, BlockedHostEntry>>,
     scanned_manual_files: Mutex<HashSet<PathBuf>>,
     pending_alerts: Mutex<VecDeque<PendingAlert>>,
     pending_scan_error: Mutex<Option<ScanErrorEvent>>,
@@ -157,6 +158,20 @@ impl DesktopRuntimeState {
             return Ok(None);
         };
         store.get_scan_image(scan_id)
+    }
+
+    pub fn delete_local_scan(&self, scan_id: Uuid) -> Result<bool, String> {
+        let store = self
+            .local_store()
+            .ok_or_else(|| "Local SQLite store is unavailable".to_owned())?;
+        store.delete_scan(scan_id)
+    }
+
+    pub fn clear_local_history(&self) -> Result<u64, String> {
+        let store = self
+            .local_store()
+            .ok_or_else(|| "Local SQLite store is unavailable".to_owned())?;
+        store.clear_scans()
     }
 
     #[must_use]
@@ -332,10 +347,21 @@ impl DesktopRuntimeState {
         if self.is_host_temporarily_allowed(host) {
             return None;
         }
-        let Ok(guard) = self.blocked_hosts.lock() else {
+        let normalized = host.to_ascii_lowercase();
+        let entry = {
+            let guard = self.blocked_hosts.lock().ok()?;
+            guard.get(&normalized).cloned()
+        }?;
+        if (Utc::now() - entry.blocked_at).num_seconds() >= BLOCKED_HOST_TTL_SECS {
+            if let Ok(mut guard) = self.blocked_hosts.lock() {
+                guard.remove(&normalized);
+            }
+            if let Some(store) = &self.local_store {
+                let _ = store.remove_blocked_host(&normalized);
+            }
             return None;
-        };
-        guard.get(&host.to_ascii_lowercase()).cloned()
+        }
+        Some(entry.report)
     }
 
     pub fn block_host(&self, host: &str, report: ScanReport) {
@@ -347,7 +373,13 @@ impl DesktopRuntimeState {
         let normalized = host.to_ascii_lowercase();
         let report_for_db = report.clone();
         if let Ok(mut blocked) = self.blocked_hosts.lock() {
-            blocked.insert(normalized.clone(), report);
+            blocked.insert(
+                normalized.clone(),
+                BlockedHostEntry {
+                    report,
+                    blocked_at: Utc::now(),
+                },
+            );
         }
         if let Ok(mut allowed) = self.temp_allowed_hosts.lock() {
             allowed.remove(&normalized);
@@ -1040,6 +1072,21 @@ pub fn get_local_scan_image(
     state.get_local_scan_image(parsed)
 }
 
+#[tauri::command]
+pub fn delete_local_scan(
+    scan_id: String,
+    state: State<'_, Arc<DesktopRuntimeState>>,
+) -> Result<bool, String> {
+    let parsed =
+        Uuid::parse_str(scan_id.trim()).map_err(|e| format!("Invalid scanId '{scan_id}': {e}"))?;
+    state.delete_local_scan(parsed)
+}
+
+#[tauri::command]
+pub fn clear_local_history(state: State<'_, Arc<DesktopRuntimeState>>) -> Result<u64, String> {
+    state.clear_local_history()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DesktopRuntimeState, PendingAlert};
@@ -1371,5 +1418,46 @@ mod tests {
         assert!(!scanned.exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn blocked_report_for_host_expires_after_24h_ttl() {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        let state = DesktopRuntimeState::with_local_store(Arc::clone(&store));
+        let report = sample_report(Uuid::new_v4());
+        state.block_host("expired-scam.xyz", report.clone());
+        assert!(state.blocked_report_for_host("expired-scam.xyz").is_some());
+
+        {
+            let mut guard = state.blocked_hosts.lock().expect("lock blocked hosts");
+            guard.insert(
+                "expired-scam.xyz".to_owned(),
+                crate::local_store::BlockedHostEntry {
+                    report,
+                    blocked_at: chrono::Utc::now() - chrono::Duration::hours(25),
+                },
+            );
+        }
+
+        assert!(state.blocked_report_for_host("expired-scam.xyz").is_none());
+        assert!(store.load_blocked_hosts().is_empty());
+    }
+
+    #[test]
+    fn delete_and_clear_local_history_updates_sqlite_store() {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        let state = DesktopRuntimeState::with_local_store(Arc::clone(&store));
+        let r1 = sample_report(Uuid::new_v4());
+        let r2 = sample_report(Uuid::new_v4());
+
+        state.record_local_scan(&r1);
+        state.record_local_scan(&r2);
+        state.record_local_scan_image(r1.scan_id, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB");
+
+        assert!(state.delete_local_scan(r1.scan_id).expect("delete r1"));
+        assert!(!state.delete_local_scan(r1.scan_id).expect("repeat delete"));
+        assert_eq!(state.get_local_scan_image(r1.scan_id).expect("img"), None);
+        assert_eq!(state.clear_local_history().expect("clear remaining"), 1);
+        assert_eq!(state.clear_local_history().expect("clear empty"), 0);
     }
 }

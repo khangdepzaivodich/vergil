@@ -57,6 +57,10 @@ fn build_embedded_config(addr: SocketAddr) -> ServerConfig {
     cfg.host = addr.ip().to_string();
     cfg.port = addr.port();
     cfg.provider_admin_enabled = true;
+    // Embedded desktop shares 127.0.0.1 across UI polling, watchers, and manual scans;
+    // keep a high local ceiling so burst requests never cause false 429 disconnects.
+    cfg.rate_limit_requests_per_minute = cfg.rate_limit_requests_per_minute.max(600);
+    cfg.rate_limit_burst = cfg.rate_limit_burst.max(120);
     for origin in TAURI_CORS_ORIGINS {
         if !cfg.cors_allowed_origins.iter().any(|o| o == origin) {
             cfg.cors_allowed_origins.push((*origin).to_owned());
@@ -185,6 +189,14 @@ mod tests {
             .expect("nonblocking should succeed");
 
         let mut config = build_embedded_config(addr);
+        assert!(
+            config.rate_limit_requests_per_minute >= 600,
+            "embedded localhost rate limit should be >= 600 req/min"
+        );
+        assert!(
+            config.rate_limit_burst >= 120,
+            "embedded localhost rate limit burst should be >= 120"
+        );
         config.database_url = None;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);

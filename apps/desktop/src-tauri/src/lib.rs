@@ -14,12 +14,12 @@ pub mod window_manager;
 
 use browser_watcher::spawn_browser_watcher;
 use commands::{
-    dismiss_scan_error, get_active_browser, get_local_scan_image, get_monthly_stats,
-    get_pending_alert, get_pending_alert_queue_info, get_pending_scan_error, get_protection_status,
-    get_recent_activity, list_local_history, move_alert_file_to_trash, open_providers_window,
-    resolve_alert, scan_local_file_path, scan_manual_image_bytes, set_protection_enabled,
-    set_protection_mode, show_main_window, submit_feedback, trash_local_file, trigger_manual_scan,
-    DesktopRuntimeState,
+    clear_local_history, delete_local_scan, dismiss_scan_error, get_active_browser,
+    get_local_scan_image, get_monthly_stats, get_pending_alert, get_pending_alert_queue_info,
+    get_pending_scan_error, get_protection_status, get_recent_activity, list_local_history,
+    move_alert_file_to_trash, open_providers_window, resolve_alert, scan_local_file_path,
+    scan_manual_image_bytes, set_protection_enabled, set_protection_mode, show_main_window,
+    submit_feedback, trash_local_file, trigger_manual_scan, DesktopRuntimeState,
 };
 use snip_capture::{
     cancel_snip_capture, complete_snip_capture, get_snip_preview, get_snip_shortcut,
@@ -251,6 +251,8 @@ pub fn run() {
             trash_local_file,
             get_monthly_stats,
             get_local_scan_image,
+            delete_local_scan,
+            clear_local_history,
             start_manual_snip,
             get_snip_preview,
             get_snip_shortcut,

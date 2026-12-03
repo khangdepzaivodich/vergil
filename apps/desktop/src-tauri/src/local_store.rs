@@ -20,6 +20,13 @@ const SETTING_PROTECTION_ENABLED: &str = "protection_enabled";
 const SETTING_PROTECTION_MODE: &str = "protection_mode";
 const MAX_LOCAL_SCAN_IMAGES: i64 = 100;
 const MAX_LOCAL_SCAN_IMAGE_B64_LEN: usize = 7_000_000;
+pub const BLOCKED_HOST_TTL_SECS: i64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone)]
+pub struct BlockedHostEntry {
+    pub report: ScanReport,
+    pub blocked_at: DateTime<Utc>,
+}
 
 pub struct LocalStore {
     conn: Mutex<Connection>,
@@ -130,6 +137,49 @@ impl LocalStore {
             .map_err(|e| format!("Failed reading local scan image: {e}"))?;
 
         Ok(row.map(|(mime, b64)| format!("data:{mime};base64,{b64}")))
+    }
+
+    pub fn delete_scan(&self, scan_id: Uuid) -> Result<bool, String> {
+        let id_str = scan_id.to_string();
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed starting delete scan transaction: {e}"))?;
+        tx.execute(
+            "DELETE FROM local_scan_images WHERE scan_id = ?1",
+            params![id_str],
+        )
+        .map_err(|e| format!("Failed deleting local scan image: {e}"))?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM local_scans WHERE scan_id = ?1",
+                params![id_str],
+            )
+            .map_err(|e| format!("Failed deleting local scan: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed committing delete scan transaction: {e}"))?;
+        Ok(deleted > 0)
+    }
+
+    pub fn clear_scans(&self) -> Result<u64, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed starting clear scans transaction: {e}"))?;
+        tx.execute("DELETE FROM local_scan_images", [])
+            .map_err(|e| format!("Failed clearing local scan images: {e}"))?;
+        let deleted = tx
+            .execute("DELETE FROM local_scans", [])
+            .map_err(|e| format!("Failed clearing local scans: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed committing clear scans transaction: {e}"))?;
+        Ok(u64::try_from(deleted).unwrap_or(0))
     }
 
     pub fn list_scans(
@@ -451,32 +501,49 @@ impl LocalStore {
     }
 
     #[must_use]
-    pub fn load_blocked_hosts(&self) -> HashMap<String, ScanReport> {
+    pub fn load_blocked_hosts(&self) -> HashMap<String, BlockedHostEntry> {
         let mut out = HashMap::new();
         let Ok(conn) = self.conn.lock() else {
             return out;
         };
+        let now = Utc::now();
         let mut stale_hosts: Vec<String> = Vec::new();
         {
-            let Ok(mut stmt) = conn.prepare("SELECT host, report_json FROM blocked_hosts") else {
+            let Ok(mut stmt) =
+                conn.prepare("SELECT host, report_json, blocked_at FROM blocked_hosts")
+            else {
                 return out;
             };
             let Ok(rows) = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             }) else {
                 return out;
             };
 
             for row in rows.flatten() {
                 let normalized = row.0.to_ascii_lowercase();
-                if let Ok(report) = serde_json::from_str::<ScanReport>(&row.1) {
-                    if report.channel == ScanChannel::RemoteAccess
-                        || crate::prefilter::is_vn_finance_or_gov_host(&normalized)
-                    {
-                        stale_hosts.push(normalized);
-                    } else {
-                        out.insert(normalized, report);
-                    }
+                let Ok(report) = serde_json::from_str::<ScanReport>(&row.1) else {
+                    stale_hosts.push(normalized);
+                    continue;
+                };
+                let Ok(blocked_at) =
+                    DateTime::parse_from_rfc3339(&row.2).map(|dt| dt.with_timezone(&Utc))
+                else {
+                    stale_hosts.push(normalized);
+                    continue;
+                };
+                let is_expired = (now - blocked_at).num_seconds() >= BLOCKED_HOST_TTL_SECS;
+                if is_expired
+                    || report.channel == ScanChannel::RemoteAccess
+                    || crate::prefilter::is_vn_finance_or_gov_host(&normalized)
+                {
+                    stale_hosts.push(normalized);
+                } else {
+                    out.insert(normalized, BlockedHostEntry { report, blocked_at });
                 }
             }
         }
@@ -1053,7 +1120,7 @@ mod tests {
             .expect("save blocked host");
         let loaded = store.load_blocked_hosts();
         assert_eq!(
-            loaded.get("momo-vn.com").map(|r| r.scan_id),
+            loaded.get("momo-vn.com").map(|e| e.report.scan_id),
             Some(report.scan_id)
         );
 
@@ -1161,6 +1228,51 @@ mod tests {
     }
 
     #[test]
+    fn load_blocked_hosts_purges_expired_entries_after_24h() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        let fresh_report = sample_report(
+            ScanChannel::WebUrl,
+            RiskLevel::Critical,
+            RecommendedAction::OverlayBlock,
+            Utc::now(),
+        );
+        let expired_report = sample_report(
+            ScanChannel::WebUrl,
+            RiskLevel::High,
+            RecommendedAction::OverlayBlock,
+            Utc::now(),
+        );
+
+        store
+            .save_blocked_host("fresh-scam.xyz", &fresh_report)
+            .expect("save fresh blocked host");
+        {
+            let conn = store.conn.lock().expect("lock sqlite");
+            let expired_ts = (Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
+            let report_json = serde_json::to_string(&expired_report).expect("serialize");
+            conn.execute(
+                "INSERT OR REPLACE INTO blocked_hosts (host, report_json, blocked_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["expired-scam.xyz", report_json, expired_ts],
+            )
+            .expect("insert expired host");
+        }
+
+        let loaded = store.load_blocked_hosts();
+        assert!(loaded.contains_key("fresh-scam.xyz"));
+        assert!(!loaded.contains_key("expired-scam.xyz"));
+
+        let conn = store.conn.lock().expect("lock sqlite");
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM blocked_hosts WHERE host = 'expired-scam.xyz'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count remaining rows");
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
     fn saves_loads_and_prunes_local_scan_images() {
         let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
         let png_id = Uuid::new_v4();
@@ -1215,5 +1327,77 @@ mod tests {
             .get_scan_image(*inserted_ids.last().expect("last id"))
             .expect("query newest")
             .is_some());
+    }
+
+    #[test]
+    fn deletes_single_scan_and_clears_all_scans_with_images() {
+        let store = LocalStore::open_in_memory().expect("in-memory sqlite should open");
+        let now = Utc::now();
+        let month_key = now.format("%Y-%m").to_string();
+        let r1 = sample_report(
+            ScanChannel::WebUrl,
+            RiskLevel::Critical,
+            RecommendedAction::OverlayBlock,
+            now,
+        );
+        let r2 = sample_report(
+            ScanChannel::ChatImage,
+            RiskLevel::High,
+            RecommendedAction::ToastWarn,
+            now + chrono::Duration::seconds(1),
+        );
+
+        store.save_scan_report(&r1).expect("save r1");
+        store.save_scan_report(&r2).expect("save r2");
+        store
+            .save_scan_image(r1.scan_id, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
+            .expect("save r1 image");
+        store
+            .save_scan_image(r2.scan_id, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
+            .expect("save r2 image");
+
+        assert!(store.delete_scan(r1.scan_id).expect("delete r1"));
+        assert!(!store
+            .delete_scan(r1.scan_id)
+            .expect("delete r1 second time"));
+        assert_eq!(store.get_scan_image(r1.scan_id).expect("img r1"), None);
+        assert!(store.get_scan_image(r2.scan_id).expect("img r2").is_some());
+
+        let after_one = store
+            .list_scans(&ScanHistoryQuery {
+                page: Some(1),
+                page_size: Some(20),
+                channel: None,
+                risk_level: None,
+                client_id: None,
+            })
+            .expect("list after deleting r1");
+        assert_eq!(after_one.pagination.total_items, 1);
+        assert_eq!(after_one.data[0].scan_id, r2.scan_id);
+
+        assert_eq!(store.clear_scans().expect("clear remaining scans"), 1);
+        assert_eq!(
+            store
+                .get_scan_image(r2.scan_id)
+                .expect("img r2 after clear"),
+            None
+        );
+
+        let after_clear = store
+            .list_scans(&ScanHistoryQuery {
+                page: Some(1),
+                page_size: Some(20),
+                channel: None,
+                risk_level: None,
+                client_id: None,
+            })
+            .expect("list after clear");
+        assert_eq!(after_clear.pagination.total_items, 0);
+        assert!(after_clear.data.is_empty());
+
+        let stats = store
+            .get_monthly_stats(&month_key)
+            .expect("stats after clear");
+        assert_eq!(stats.total_blocked, 0);
     }
 }

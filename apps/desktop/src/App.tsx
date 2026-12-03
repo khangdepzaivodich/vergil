@@ -1,8 +1,9 @@
 import { AlertTriangle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createVergilClient,
   isTauriRuntime,
+  VergilApiError,
   type DesktopControlClient,
   type ProviderSettingsResponse,
 } from "@vergil/contracts";
@@ -89,6 +90,9 @@ function MainShell({
   const [activeTab, setActiveTab] = useState<NavTab>("monitor");
   const [pendingProposalsCount, setPendingProposalsCount] = useState<number>(0);
   const [aiConnection, setAiConnection] = useState<AiConnectionState>({ status: "loading" });
+  const aiStatusRef = useRef<AiConnectionState["status"]>(aiConnection.status);
+  aiStatusRef.current = aiConnection.status;
+  const aiCheckedClientRef = useRef<ReturnType<typeof createVergilClient> | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(
     () => localStorage.getItem("vergil:darkMode") === "true",
   );
@@ -158,6 +162,14 @@ function MainShell({
   }, [client, activeTab]);
 
   useEffect(() => {
+    const sameClient = aiCheckedClientRef.current === client;
+    if (
+      sameClient &&
+      (aiStatusRef.current === "connected" || aiStatusRef.current === "disconnected")
+    ) {
+      return;
+    }
+    aiCheckedClientRef.current = client;
     const controller = new AbortController();
     client
       .getProviderSettings(controller.signal)
@@ -166,14 +178,18 @@ function MainShell({
           setAiConnection(evaluateAiConnection(res));
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setAiConnection({
-            status: "unreachable",
-            reason:
-              "Không kết nối được dịch vụ nền Vergil. Hãy kiểm tra lại trong mục Kết nối AI.",
-          });
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
         }
+        if (err instanceof VergilApiError && err.code === "RATE_LIMITED") {
+          return;
+        }
+        setAiConnection({
+          status: "unreachable",
+          reason:
+            "Không kết nối được dịch vụ nền Vergil. Hãy kiểm tra lại trong mục Kết nối AI.",
+        });
       });
     return () => controller.abort();
   }, [client, activeTab]);

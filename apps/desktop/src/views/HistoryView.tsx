@@ -6,6 +6,7 @@ import {
   Clock,
   RefreshCw,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -62,6 +63,9 @@ export function HistoryView({ client, desktopClient }: Props) {
   const [selectedImageLoading, setSelectedImageLoading] = useState(false);
   const imageCacheRef = useRef<Map<string, string | null>>(new Map());
   const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -176,7 +180,51 @@ export function HistoryView({ client, desktopClient }: Props) {
     setSelected(null);
   }
 
+  async function handleDeleteScan(scanId: string) {
+    if (!desktopClient || deletingId !== null || clearingAll) return;
+    setDeletingId(scanId);
+    setError(null);
+    try {
+      await desktopClient.deleteLocalScan(scanId);
+      imageCacheRef.current.delete(scanId);
+      if (selected?.scanId === scanId) {
+        setSelected(null);
+      }
+      if (items.length === 1 && page > 1) {
+        setPage((p) => Math.max(1, p - 1));
+      } else {
+        await loadHistory();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Không thể xóa mục lịch sử.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function handleClearAllHistory() {
+    if (!desktopClient || clearingAll) return;
+    setClearingAll(true);
+    setError(null);
+    try {
+      await desktopClient.clearLocalHistory();
+      imageCacheRef.current.clear();
+      setSelected(null);
+      setConfirmClearAll(false);
+      if (page !== 1) {
+        setPage(1);
+      } else {
+        await loadHistory();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Không thể xóa toàn bộ lịch sử.");
+    } finally {
+      setClearingAll(false);
+    }
+  }
+
   const hasActiveFilters = channelFilter !== "ALL" || riskFilter !== "ALL";
+  const hasAnyHistory = (pagination?.totalItems ?? items.length) > 0;
   const totalPages = Math.max(1, pagination?.totalPages ?? 1);
 
   return (
@@ -254,13 +302,47 @@ export function HistoryView({ client, desktopClient }: Props) {
 
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || clearingAll || deletingId !== null}
             onClick={() => void loadHistory()}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
             <span>Tải lại</span>
           </button>
+
+          {desktopClient && hasAnyHistory && !confirmClearAll && (
+            <button
+              type="button"
+              disabled={loading || clearingAll || deletingId !== null}
+              onClick={() => setConfirmClearAll(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-rose-900/60 dark:bg-zinc-800 dark:text-rose-400 dark:hover:bg-rose-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Xóa tất cả</span>
+            </button>
+          )}
+
+          {desktopClient && confirmClearAll && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={() => void handleClearAllHistory()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{clearingAll ? "Đang xóa..." : "Xác nhận xóa"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={() => setConfirmClearAll(false)}
+                className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+              >
+                Hủy
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -316,6 +398,11 @@ export function HistoryView({ client, desktopClient }: Props) {
                   <th className="w-[205px] px-3 py-2.5 whitespace-nowrap">Mức độ</th>
                   <th className="px-3 py-2.5">Đối tượng</th>
                   <th className="w-[175px] px-3 py-2.5 text-right whitespace-nowrap">Thời gian</th>
+                  {desktopClient && (
+                    <th className="w-[52px] px-2 py-2.5 text-right whitespace-nowrap">
+                      <span className="sr-only">Thao tác</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200">
@@ -358,10 +445,27 @@ export function HistoryView({ client, desktopClient }: Props) {
                             />
                           </span>
                         </td>
+                        {desktopClient && (
+                          <td className="px-2 py-2 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              aria-label="Xóa mục lịch sử"
+                              title="Xóa mục này"
+                              disabled={deletingId === item.scanId || clearingAll}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeleteScan(item.scanId);
+                              }}
+                              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                       {isSelected && (
                         <tr className="bg-zinc-50/70">
-                          <td colSpan={3} className="max-w-0 p-3">
+                          <td colSpan={desktopClient ? 4 : 3} className="max-w-0 p-3">
                             <ScanResultCard
                               report={item}
                               client={client}

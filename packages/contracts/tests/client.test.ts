@@ -297,6 +297,12 @@ describe("TauriVergilClient & createVergilClient", () => {
       if (cmd === "get_local_scan_image") {
         return "data:image/png;base64,iVBORw0KGgo=";
       }
+      if (cmd === "delete_local_scan") {
+        return true;
+      }
+      if (cmd === "clear_local_history") {
+        return 3;
+      }
       if (cmd === "scan_local_file_path") {
         return {
           report,
@@ -431,6 +437,10 @@ describe("TauriVergilClient & createVergilClient", () => {
     expect(
       await desktopClient.getLocalScanImage("22222222-2222-4222-8222-222222222222"),
     ).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(
+      await desktopClient.deleteLocalScan("22222222-2222-4222-8222-222222222222"),
+    ).toBe(true);
+    expect(await desktopClient.clearLocalHistory()).toBe(3);
     expect(
       (
         await desktopClient.scanLocalFilePath(
