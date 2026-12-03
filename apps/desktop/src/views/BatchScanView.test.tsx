@@ -345,6 +345,7 @@ describe("BatchScanView", () => {
       getLocalScanImage: vi.fn(),
       deleteLocalScan: vi.fn(),
       clearLocalHistory: vi.fn(),
+      resetScannedWebsites: vi.fn(async () => {}),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath,

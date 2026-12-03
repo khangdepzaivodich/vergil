@@ -9,6 +9,7 @@ use shared_contract::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
@@ -68,6 +69,7 @@ pub struct DesktopRuntimeState {
     scanned_manual_files: Mutex<HashSet<PathBuf>>,
     pending_alerts: Mutex<VecDeque<PendingAlert>>,
     pending_scan_error: Mutex<Option<ScanErrorEvent>>,
+    browser_scan_cache_epoch: AtomicU64,
     local_store: Option<Arc<LocalStore>>,
     backend_base_url: String,
     http: reqwest::Client,
@@ -125,6 +127,7 @@ impl DesktopRuntimeState {
             scanned_manual_files: Mutex::new(HashSet::new()),
             pending_alerts: Mutex::new(VecDeque::new()),
             pending_scan_error: Mutex::new(None),
+            browser_scan_cache_epoch: AtomicU64::new(0),
             local_store,
             backend_base_url,
             http,
@@ -172,6 +175,28 @@ impl DesktopRuntimeState {
             .local_store()
             .ok_or_else(|| "Local SQLite store is unavailable".to_owned())?;
         store.clear_scans()
+    }
+
+    #[must_use]
+    pub fn browser_scan_cache_epoch(&self) -> u64 {
+        self.browser_scan_cache_epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_scanned_websites(&self) -> Result<(), String> {
+        self.browser_scan_cache_epoch.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.blocked_hosts.lock() {
+            guard.clear();
+        }
+        if let Some(store) = &self.local_store {
+            store.clear_blocked_hosts()?;
+        }
+        if let Ok(mut guard) = self.temp_allowed_hosts.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.recent_activity.lock() {
+            guard.clear();
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -1087,6 +1112,11 @@ pub fn clear_local_history(state: State<'_, Arc<DesktopRuntimeState>>) -> Result
     state.clear_local_history()
 }
 
+#[tauri::command]
+pub fn reset_scanned_websites(state: State<'_, Arc<DesktopRuntimeState>>) -> Result<(), String> {
+    state.reset_scanned_websites()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DesktopRuntimeState, PendingAlert};
@@ -1459,5 +1489,56 @@ mod tests {
         assert_eq!(state.get_local_scan_image(r1.scan_id).expect("img"), None);
         assert_eq!(state.clear_local_history().expect("clear remaining"), 1);
         assert_eq!(state.clear_local_history().expect("clear empty"), 0);
+    }
+
+    #[test]
+    fn reset_scanned_websites_clears_caches_blocked_hosts_and_activity() {
+        let store = Arc::new(LocalStore::open_in_memory().expect("in-memory sqlite should open"));
+        let state = DesktopRuntimeState::with_local_store(Arc::clone(&store));
+        let initial_epoch = state.browser_scan_cache_epoch();
+
+        let report = sample_report(Uuid::new_v4());
+        state.block_host("scam-reset.xyz", report.clone());
+        state.allow_host("allowed-reset.xyz");
+        state.push_activity(shared_contract::BrowserActivityEvent {
+            id: Uuid::new_v4(),
+            observed_at: chrono::Utc::now(),
+            browser_name: "Microsoft Edge".to_owned(),
+            window_title: "Test".to_owned(),
+            url: "https://scam-reset.xyz/qua".to_owned(),
+            host: "scam-reset.xyz".to_owned(),
+            triage: shared_contract::TriageResponse {
+                should_scan: true,
+                decision: shared_contract::TriageDecision::ScanUntrustedUnknown,
+                source: shared_contract::TriageSource::LocalGate,
+                confidence: 0.9,
+                reason_vi: "Test".to_owned(),
+                latency_ms: 1,
+            },
+            scan_report: Some(report),
+            scan_error: None,
+        });
+
+        assert!(state.blocked_report_for_host("scam-reset.xyz").is_some());
+        assert!(state.is_host_temporarily_allowed("allowed-reset.xyz"));
+        assert!(!state
+            .recent_activity
+            .lock()
+            .expect("lock activity")
+            .is_empty());
+
+        state
+            .reset_scanned_websites()
+            .expect("reset scanned websites");
+
+        assert!(state.browser_scan_cache_epoch() > initial_epoch);
+        assert!(state.blocked_report_for_host("scam-reset.xyz").is_none());
+        assert!(store.load_blocked_hosts().is_empty());
+        assert!(!state.is_host_temporarily_allowed("allowed-reset.xyz"));
+        assert!(state
+            .recent_activity
+            .lock()
+            .expect("lock activity")
+            .is_empty());
     }
 }

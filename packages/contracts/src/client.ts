@@ -200,6 +200,7 @@ export interface DesktopControlClient extends VergilClient {
   getLocalScanImage(scanId: string): Promise<string | null>;
   deleteLocalScan(scanId: string): Promise<boolean>;
   clearLocalHistory(): Promise<number>;
+  resetScannedWebsites(): Promise<void>;
   getActiveBrowser(): Promise<ActiveBrowserSnapshot | null>;
   getRecentActivity(): Promise<BrowserActivityEvent[]>;
   scanLocalFilePath(path: string, note?: string): Promise<ManualFileScanResult>;
@@ -1051,6 +1052,10 @@ export class TauriVergilClient implements DesktopControlClient {
   public async clearLocalHistory(): Promise<number> {
     const raw = await this.invoke<unknown>("clear_local_history", {});
     return typeof raw === "number" ? raw : Number(raw ?? 0);
+  }
+
+  public async resetScannedWebsites(): Promise<void> {
+    await this.invoke<void>("reset_scanned_websites", {});
   }
 
   public async getActiveBrowser(): Promise<ActiveBrowserSnapshot | null> {

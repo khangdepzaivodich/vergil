@@ -591,6 +591,17 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn clear_blocked_hosts(&self) -> Result<u64, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "LocalStore lock poisoned".to_owned())?;
+        let deleted = conn
+            .execute("DELETE FROM blocked_hosts", [])
+            .map_err(|e| format!("Failed clearing blocked hosts: {e}"))?;
+        Ok(u64::try_from(deleted).unwrap_or(0))
+    }
+
     fn get_app_setting(&self, key: &str) -> Option<String> {
         let Ok(conn) = self.conn.lock() else {
             return None;
@@ -1127,6 +1138,15 @@ mod tests {
         store
             .remove_blocked_host("MOMO-VN.COM")
             .expect("remove blocked host");
+        assert!(store.load_blocked_hosts().is_empty());
+
+        store
+            .save_blocked_host("scam-one.xyz", &report)
+            .expect("save blocked host 1");
+        store
+            .save_blocked_host("scam-two.xyz", &report)
+            .expect("save blocked host 2");
+        assert_eq!(store.clear_blocked_hosts().expect("clear blocked hosts"), 2);
         assert!(store.load_blocked_hosts().is_empty());
     }
 

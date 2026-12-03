@@ -550,8 +550,15 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             let mut poller_sys = System::new();
             let mut last_remote_check = Instant::now();
             let mut last_remote_tools: Vec<String> = Vec::new();
+            let mut last_reset_epoch = poll_state.browser_scan_cache_epoch();
             loop {
                 std::thread::sleep(POLL_INTERVAL);
+                let current_epoch = poll_state.browser_scan_cache_epoch();
+                if current_epoch != last_reset_epoch {
+                    last_reset_epoch = current_epoch;
+                    last_sent = None;
+                    last_remote_tools.clear();
+                }
                 if !poll_state.is_protection_enabled() {
                     if was_active {
                         if tx.send(None).is_err() {
@@ -611,8 +618,15 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
         let mut seen_urls: HashMap<String, Instant> = HashMap::new();
         let mut sys = System::new();
         let mut dwell_tracker = UrlDwellTracker::new(configured_url_dwell_duration());
+        let mut last_reset_epoch = state.browser_scan_cache_epoch();
 
         loop {
+            let current_epoch = state.browser_scan_cache_epoch();
+            if current_epoch != last_reset_epoch {
+                last_reset_epoch = current_epoch;
+                seen_urls.clear();
+                dwell_tracker.clear();
+            }
             let mut pending_next: Option<Option<CapturedBrowserTab>> = None;
 
             if let Some(deadline) = dwell_tracker.next_deadline() {
@@ -637,7 +651,7 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                                     &seen_urls,
                                     settled_tab.clone(),
                                 ) => {
-                                    if should_cache {
+                                    if should_cache && state.browser_scan_cache_epoch() == last_reset_epoch {
                                         record_seen_url(&mut seen_urls, &active_url);
                                     }
                                     false
@@ -657,6 +671,12 @@ pub fn spawn_browser_watcher(app: AppHandle, state: Arc<DesktopRuntimeState>) {
             }
 
             while let Some(next_opt) = pending_next.take() {
+                let current_epoch = state.browser_scan_cache_epoch();
+                if current_epoch != last_reset_epoch {
+                    last_reset_epoch = current_epoch;
+                    seen_urls.clear();
+                    dwell_tracker.clear();
+                }
                 match next_opt {
                     Some(tab) => {
                         handle_observed_tab(

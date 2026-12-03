@@ -441,6 +441,7 @@ describe("TauriVergilClient & createVergilClient", () => {
       await desktopClient.deleteLocalScan("22222222-2222-4222-8222-222222222222"),
     ).toBe(true);
     expect(await desktopClient.clearLocalHistory()).toBe(3);
+    await desktopClient.resetScannedWebsites();
     expect(
       (
         await desktopClient.scanLocalFilePath(
