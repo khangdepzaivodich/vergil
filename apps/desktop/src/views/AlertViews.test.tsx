@@ -115,6 +115,7 @@ describe("OverlayView", () => {
 
     expect(screen.getByText("Cảnh báo 1/3")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Đóng cảnh báo \(Không mở tệp\)/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Vẫn tiếp tục" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Cảnh báo đúng" }));
     await waitFor(() => expect(onFeedback).toHaveBeenCalledWith(fileReport.scanId, "TRUE_POSITIVE"));
@@ -193,6 +194,14 @@ describe("OverlayView", () => {
     expect(screen.getByText("Đánh giá nội dung trang web")).toBeTruthy();
     expect(screen.getByText("Nội dung trang dụ nhập OTP để nhận thưởng.")).toBeTruthy();
     expect(screen.getByText("Thu thập OTP / thẻ")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Đóng trang" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Vẫn tiếp tục" })).toBeTruthy();
+  });
+
+  it("hides continue button on CHAT_IMAGE overlay and keeps primary close action", () => {
+    render(<OverlayView initialReport={makeReport({ channel: "CHAT_IMAGE" })} />);
+    expect(screen.getByRole("button", { name: "Đóng cảnh báo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Vẫn tiếp tục" })).toBeNull();
   });
 
   it("supports native drag region when floating and moves the card when pinned to browser", () => {
@@ -286,6 +295,8 @@ describe("HistoryView", () => {
         fileBlocked: 2,
       })),
       getLocalScanImage: vi.fn(async () => null),
+      deleteLocalScan: vi.fn(async () => true),
+      clearLocalHistory: vi.fn(async () => 1),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath: vi.fn(),
@@ -360,6 +371,8 @@ describe("HistoryView", () => {
         fileBlocked: 0,
       })),
       getLocalScanImage: getLocalScanImageMock,
+      deleteLocalScan: vi.fn(async () => true),
+      clearLocalHistory: vi.fn(async () => 1),
       getActiveBrowser: vi.fn(),
       getRecentActivity: vi.fn(),
       scanLocalFilePath: vi.fn(),
@@ -377,6 +390,86 @@ describe("HistoryView", () => {
     );
     const img = await screen.findByAltText("Ảnh chụp màn hình đã quét");
     expect(img.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+  });
+
+  it("allows deleting a single history item and clearing all history with confirmation", async () => {
+    const first = makeReport({
+      scanId: "55555555-5555-4555-8555-555555555555" as ScanId,
+      targetPreview: "https://first-scam.vn",
+    });
+    const second = makeReport({
+      scanId: "66666666-6666-4666-8666-666666666666" as ScanId,
+      targetPreview: "https://second-scam.vn",
+    });
+    let currentItems: ScanReport[] = [first, second];
+    const deleteLocalScanMock = vi.fn(async (id: string) => {
+      currentItems = currentItems.filter((item) => item.scanId !== id);
+      return true;
+    });
+    const clearLocalHistoryMock = vi.fn(async () => {
+      const count = currentItems.length;
+      currentItems = [];
+      return count;
+    });
+    const client = makeMockClient({
+      listScans: vi.fn(async (): Promise<ScanReportPage> => ({
+        data: currentItems,
+        pagination: {
+          page: 1,
+          pageSize: 15,
+          totalItems: currentItems.length,
+          totalPages: 1,
+        },
+      })),
+    });
+    const desktopClient = {
+      ...client,
+      runtime: "TAURI_DESKTOP" as const,
+      getProtectionStatus: vi.fn(),
+      setProtectionEnabled: vi.fn(),
+      setProtectionMode: vi.fn(),
+      resolveAlert: vi.fn(),
+      getMonthlyStats: vi.fn(async () => ({
+        month: "2026-12",
+        totalBlocked: currentItems.length,
+        webBlocked: currentItems.length,
+        chatBlocked: 0,
+        fileBlocked: 0,
+      })),
+      getLocalScanImage: vi.fn(async () => null),
+      deleteLocalScan: deleteLocalScanMock,
+      clearLocalHistory: clearLocalHistoryMock,
+      getActiveBrowser: vi.fn(),
+      getRecentActivity: vi.fn(),
+      scanLocalFilePath: vi.fn(),
+      scanManualImage: vi.fn(),
+      trashLocalFile: vi.fn(),
+    } satisfies DesktopControlClient;
+
+    render(<HistoryView client={client} desktopClient={desktopClient} />);
+    await waitFor(() => expect(screen.getByText("https://first-scam.vn")).toBeTruthy());
+
+    const deleteButtons = screen.getAllByRole("button", { name: "Xóa mục lịch sử" });
+    const firstDeleteButton = deleteButtons[0];
+    if (!firstDeleteButton) {
+      throw new Error("Expected a delete history button");
+    }
+    fireEvent.click(firstDeleteButton);
+
+    await waitFor(() => expect(deleteLocalScanMock).toHaveBeenCalledWith(first.scanId));
+    expect(screen.queryByText("Cảnh báo trang giả mạo MoMo")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("https://first-scam.vn")).toBeNull());
+    expect(screen.getByText("https://second-scam.vn")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Xóa tất cả" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hủy" }));
+    expect(clearLocalHistoryMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Xóa tất cả" }));
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận xóa" }));
+
+    await waitFor(() => expect(clearLocalHistoryMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText("Chưa có lịch sử phù hợp")).toBeTruthy());
   });
 });
 

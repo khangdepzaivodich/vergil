@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type {
-  LearningOverviewResponse,
-  ProviderSettingsResponse,
-  VergilClient,
+import {
+  VergilApiError,
+  type LearningOverviewResponse,
+  type ProviderSettingsResponse,
+  type VergilClient,
 } from "@vergil/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.js";
@@ -311,6 +312,51 @@ describe("ProviderSettingsView & AI connection banner", () => {
     await waitFor(() => {
       const heading = screen.getByRole("heading", { name: "Kết nối AI" });
       expect(heading).toBeTruthy();
+    });
+    expect(screen.queryByTestId("ai-disconnected-banner")).toBeNull();
+  });
+
+  it("keeps AI connected across tab switches and ignores transient 429 RATE_LIMITED", async () => {
+    const connectedSettings = makeSettings({
+      openaiCompat: {
+        baseUrl: "http://127.0.0.1:11434/v1",
+        model: "qwen2.5:7b",
+        hasApiKey: false,
+      },
+    });
+    const getProviderSettingsMock = vi.fn(async () => connectedSettings);
+    const connectedClient = makeClient({
+      getProviderSettings: getProviderSettingsMock,
+    });
+
+    render(<App injectedClient={connectedClient} />);
+    await waitFor(() => {
+      expect(getProviderSettingsMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("ai-disconnected-banner")).toBeNull();
+
+    // Switching tabs once connected must not spam getProviderSettings.
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lịch sử" }));
+    fireEvent.click(screen.getByRole("button", { name: "Giám sát" }));
+    expect(getProviderSettingsMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("ai-disconnected-banner")).toBeNull();
+
+    cleanup();
+
+    // Transient 429 RATE_LIMITED must not trigger "Không kết nối được dịch vụ nền Vergil".
+    const rateLimitedClient = makeClient({
+      getProviderSettings: vi.fn(async () => {
+        throw new VergilApiError({
+          status: 429,
+          code: "RATE_LIMITED",
+          message: "too many requests",
+        });
+      }),
+    });
+    render(<App injectedClient={rateLimitedClient} />);
+    await waitFor(() => {
+      expect(rateLimitedClient.getProviderSettings).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByTestId("ai-disconnected-banner")).toBeNull();
   });

@@ -54,7 +54,7 @@ interface OverlayViewProps {
 function primaryActionLabel(channel: ScanReport["channel"]): string {
   switch (channel) {
     case "WEB_URL":
-      return "Đóng trang & Chặn";
+      return "Đóng trang";
     case "REMOTE_ACCESS":
       return "Đóng tab ngân hàng ngay";
     case "FILE_DOWNLOAD":
@@ -289,6 +289,8 @@ export function OverlayView({
   }
 
   const displayFileName = flaggedFileName ?? report.targetPreview;
+  const showContinueButton =
+    report.channel === "WEB_URL" || report.channel === "REMOTE_ACCESS";
   const showTrashButton = report.channel === "FILE_DOWNLOAD" && trashable;
   const showFeedbackBar = Boolean(onFeedback || client);
   const evidenceReasons = getAlertEvidenceReasons(report);
@@ -532,14 +534,16 @@ export function OverlayView({
         )}
 
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => void handleResolve("CONTINUE_ANYWAY")}
-            disabled={busyAction !== null || trashing}
-            className="cursor-pointer rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Vẫn tiếp tục
-          </button>
+          {showContinueButton && (
+            <button
+              type="button"
+              onClick={() => void handleResolve("CONTINUE_ANYWAY")}
+              disabled={busyAction !== null || trashing}
+              className="cursor-pointer rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Vẫn tiếp tục
+            </button>
+          )}
 
           {showTrashButton && !confirmTrash && (
             <button

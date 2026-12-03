@@ -3,6 +3,7 @@ use chrono::Utc;
 use lopdf::{Dictionary, Document, Object};
 use notify::{EventKind, RecursiveMode, Watcher};
 use regex::Regex;
+use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use shared_contract::{
     build_safe_preview, validate_http_url, RecommendedAction, RiskLevel, ScanChannel, ScanInput,
@@ -11,7 +12,7 @@ use shared_contract::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -21,9 +22,16 @@ use uuid::Uuid;
 
 const FILE_DEBOUNCE: Duration = Duration::from_millis(300);
 const RESCAN_COOLDOWN: Duration = Duration::from_secs(5);
+const BROWSER_DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const BROWSER_PROFILE_REDISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_PDF_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_HASH_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_MANUAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_ZIP_INSPECT_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_ZIP_EOCD_TAIL: u64 = 65_557;
+const MAX_ZIP_CD_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 2048;
+const MAX_ZIP_SUSPICIOUS_ENTRIES: usize = 5;
 const MAX_TEXT_SCAN_BYTES: usize = 64 * 1024;
 const MAGIC_HEADER_LEN: usize = 8;
 const MAX_FILE_NAME_CHARS: usize = 255;
@@ -67,6 +75,10 @@ pub enum InstantFileThreat {
         claimed_ext: String,
         detected_kind: &'static str,
     },
+    SuspiciousArchiveEntry {
+        entry_name: String,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +113,8 @@ pub fn resolve_watch_directories() -> Vec<(PathBuf, bool)> {
     };
 
     if let Some(downloads) = dirs::download_dir() {
-        push_unique(downloads, false);
+        // Watch recursively so archives extracted into subfolders inside Downloads are checked immediately.
+        push_unique(downloads, true);
     }
     if let Some(documents) = dirs::document_dir() {
         push_unique(documents.join("Zalo Received Files"), true);
@@ -198,8 +211,154 @@ pub fn inspect_file_instant(path: &Path) -> Result<Vec<InstantFileThreat>, Strin
             detected_kind,
         });
     }
+    drop(file);
+
+    threats.extend(inspect_zip_spoofed_entries(path));
 
     Ok(threats)
+}
+
+/// Inspects a `.zip` file's Central Directory without decompressing any entries
+/// (immune to zip bombs) to detect hidden double-extension or RLO-spoofed files.
+#[must_use]
+pub fn inspect_zip_spoofed_entries(path: &Path) -> Vec<InstantFileThreat> {
+    let is_zip = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        return Vec::new();
+    }
+
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    let file_len = meta.len();
+    if !(22..=MAX_ZIP_INSPECT_BYTES).contains(&file_len) {
+        return Vec::new();
+    }
+
+    let mut sig = [0u8; 4];
+    if file.read_exact(&mut sig).is_err() || (&sig != b"PK\x03\x04" && &sig != b"PK\x05\x06") {
+        return Vec::new();
+    }
+
+    let tail_len_u64 = file_len.min(MAX_ZIP_EOCD_TAIL);
+    let Ok(tail_len) = usize::try_from(tail_len_u64) else {
+        return Vec::new();
+    };
+    if tail_len < 22 || file.seek(SeekFrom::Start(file_len - tail_len_u64)).is_err() {
+        return Vec::new();
+    }
+    let mut tail = vec![0u8; tail_len];
+    if file.read_exact(&mut tail).is_err() {
+        return Vec::new();
+    }
+
+    let mut eocd_pos = None;
+    for pos in (0..=tail.len() - 22).rev() {
+        if &tail[pos..pos + 4] == b"PK\x05\x06" {
+            let comment_len = usize::from(u16::from_le_bytes([tail[pos + 20], tail[pos + 21]]));
+            if pos + 22 + comment_len == tail.len() {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let Some(eocd) = eocd_pos else {
+        return Vec::new();
+    };
+
+    let cd_size = u32::from_le_bytes([
+        tail[eocd + 12],
+        tail[eocd + 13],
+        tail[eocd + 14],
+        tail[eocd + 15],
+    ]);
+    let cd_offset = u32::from_le_bytes([
+        tail[eocd + 16],
+        tail[eocd + 17],
+        tail[eocd + 18],
+        tail[eocd + 19],
+    ]);
+    if cd_size == 0
+        || u64::from(cd_size) > MAX_ZIP_CD_BYTES
+        || u64::from(cd_offset).saturating_add(u64::from(cd_size)) > file_len
+    {
+        return Vec::new();
+    }
+
+    let Ok(cd_len) = usize::try_from(cd_size) else {
+        return Vec::new();
+    };
+    if file.seek(SeekFrom::Start(u64::from(cd_offset))).is_err() {
+        return Vec::new();
+    }
+    let mut cd = vec![0u8; cd_len];
+    if file.read_exact(&mut cd).is_err() {
+        return Vec::new();
+    }
+
+    let mut threats = Vec::new();
+    let mut cursor = 0usize;
+    let mut entries = 0usize;
+    while entries < MAX_ZIP_ENTRIES && cursor + 46 <= cd.len() {
+        if &cd[cursor..cursor + 4] != b"PK\x01\x02" {
+            break;
+        }
+        entries += 1;
+
+        let name_len = usize::from(u16::from_le_bytes([cd[cursor + 28], cd[cursor + 29]]));
+        let extra_len = usize::from(u16::from_le_bytes([cd[cursor + 30], cd[cursor + 31]]));
+        let comment_len = usize::from(u16::from_le_bytes([cd[cursor + 32], cd[cursor + 33]]));
+
+        let Some(name_end) = cursor.checked_add(46).and_then(|v| v.checked_add(name_len)) else {
+            break;
+        };
+        if name_end > cd.len() {
+            break;
+        }
+        let Some(next_cursor) = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+        else {
+            break;
+        };
+
+        let raw_name = String::from_utf8_lossy(&cd[cursor + 46..name_end]);
+        if !raw_name.ends_with('/') && !raw_name.ends_with('\\') {
+            let entry_name = raw_name.trim().to_owned();
+            let leaf = entry_name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(entry_name.as_str());
+            if has_unicode_rlo(leaf) {
+                threats.push(InstantFileThreat::SuspiciousArchiveEntry {
+                    entry_name: bounded_file_name(&entry_name),
+                    detail: "chứa ký tự điều khiển ẩn Unicode (RLO) đảo ngược phần mở rộng"
+                        .to_owned(),
+                });
+            } else if let Some((decoy, actual)) = detect_double_extension(leaf) {
+                threats.push(InstantFileThreat::SuspiciousArchiveEntry {
+                    entry_name: bounded_file_name(&entry_name),
+                    detail: format!("đuôi kép giả mạo .{decoy}.{actual}"),
+                });
+            }
+            if threats.len() >= MAX_ZIP_SUSPICIOUS_ENTRIES {
+                break;
+            }
+        }
+
+        if next_cursor > cd.len() {
+            break;
+        }
+        cursor = next_cursor;
+    }
+
+    threats
 }
 
 fn read_header_bytes(file: &mut File, buf: &mut [u8]) -> Result<usize, String> {
@@ -255,6 +414,9 @@ pub fn build_instant_file_threat_report(
                 detected_kind,
             } => format!(
                 "Tệp mang đuôi .{claimed_ext} nhưng dữ liệu bên trong là tệp thực thi/lối tắt ({detected_kind})."
+            ),
+            InstantFileThreat::SuspiciousArchiveEntry { entry_name, detail } => format!(
+                "Tệp nén chứa tệp ngụy trang nguy hiểm bên trong: \"{entry_name}\" ({detail})."
             ),
         })
         .collect();
@@ -469,17 +631,261 @@ pub fn compute_file_sha256(path: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
-/// Starts the background read-only file guard watching `Downloads` and `Zalo Received Files`.
-/// Detects spoofed double extensions / Unicode RLO / `MZ` magic headers locally in `< 10ms`
-/// and extracts PDF text + hidden URI links before sending to `POST /api/v1/scans`.
-pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
-    let watch_dirs = resolve_watch_directories();
-    if watch_dirs.is_empty() {
-        return;
+type HistoryStamp = (u64, Option<SystemTime>, u64, Option<SystemTime>);
+
+struct TempSnapshotCleanup(Vec<PathBuf>);
+
+impl Drop for TempSnapshotCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn sibling_with_suffix(path: &Path, suffix: &str) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    Some(path.with_file_name(format!("{name}{suffix}")))
+}
+
+#[must_use]
+pub fn discover_chromium_history_files_in(roots: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut push_if_file = |candidate: PathBuf| {
+        if candidate.is_file() && !found.iter().any(|existing| existing == &candidate) {
+            found.push(candidate);
+        }
+    };
+
+    for (root, is_multi_profile) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        if *is_multi_profile {
+            let Ok(entries) = fs::read_dir(root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let profile_dir = entry.path();
+                if profile_dir.is_dir() {
+                    push_if_file(profile_dir.join("History"));
+                }
+            }
+        } else {
+            push_if_file(root.join("History"));
+        }
     }
 
+    found
+}
+
+#[must_use]
+pub fn resolve_chromium_history_files() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(local_app) = dirs::data_local_dir() {
+        roots.push((
+            local_app.join("Google").join("Chrome").join("User Data"),
+            true,
+        ));
+        roots.push((
+            local_app.join("Microsoft").join("Edge").join("User Data"),
+            true,
+        ));
+        roots.push((
+            local_app.join("CocCoc").join("Browser").join("User Data"),
+            true,
+        ));
+        roots.push((
+            local_app
+                .join("BraveSoftware")
+                .join("Brave-Browser")
+                .join("User Data"),
+            true,
+        ));
+        roots.push((local_app.join("Vivaldi").join("User Data"), true));
+    }
+    if let Some(roaming_app) = dirs::config_dir() {
+        roots.push((
+            roaming_app.join("Opera Software").join("Opera Stable"),
+            false,
+        ));
+        roots.push((
+            roaming_app.join("Opera Software").join("Opera GX Stable"),
+            false,
+        ));
+    }
+    discover_chromium_history_files_in(&roots)
+}
+
+fn history_change_stamp(history_path: &Path) -> Option<HistoryStamp> {
+    let db_meta = fs::metadata(history_path).ok()?;
+    let wal_meta = sibling_with_suffix(history_path, "-wal").and_then(|p| fs::metadata(p).ok());
+    let (wal_len, wal_mod) = wal_meta.map_or((0, None), |m| (m.len(), m.modified().ok()));
+    Some((db_meta.len(), db_meta.modified().ok(), wal_len, wal_mod))
+}
+
+pub fn read_chromium_downloads_snapshot(
+    history_path: &Path,
+    after_id: Option<i64>,
+) -> Result<(i64, Vec<PathBuf>), String> {
+    if !history_path.is_file() {
+        return Err("History file does not exist".to_owned());
+    }
+
+    let tmp_db = std::env::temp_dir().join(format!("vergil_dl_snap_{}.db", Uuid::new_v4()));
+    let mut cleanup_paths = vec![tmp_db.clone()];
+    let tmp_wal = sibling_with_suffix(&tmp_db, "-wal");
+    let tmp_shm = sibling_with_suffix(&tmp_db, "-shm");
+    if let Some(p) = &tmp_wal {
+        cleanup_paths.push(p.clone());
+    }
+    if let Some(p) = &tmp_shm {
+        cleanup_paths.push(p.clone());
+    }
+    let _cleanup = TempSnapshotCleanup(cleanup_paths);
+
+    fs::copy(history_path, &tmp_db).map_err(|e| format!("Failed copying History snapshot: {e}"))?;
+    if let (Some(src_wal), Some(dst_wal)) = (sibling_with_suffix(history_path, "-wal"), &tmp_wal) {
+        if src_wal.is_file() {
+            let _ = fs::copy(src_wal, dst_wal);
+        }
+    }
+    if let (Some(src_shm), Some(dst_shm)) = (sibling_with_suffix(history_path, "-shm"), &tmp_shm) {
+        if src_shm.is_file() {
+            let _ = fs::copy(src_shm, dst_shm);
+        }
+    }
+
+    let conn = Connection::open_with_flags(
+        &tmp_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("Failed opening History snapshot: {e}"))?;
+
+    match after_id {
+        None => {
+            let max_id: i64 = conn
+                .query_row("SELECT COALESCE(MAX(id), 0) FROM downloads", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| format!("Failed reading downloads baseline: {e}"))?;
+            Ok((max_id, Vec::new()))
+        }
+        Some(prev_id) => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, COALESCE(target_path, ''), COALESCE(current_path, '')
+                     FROM downloads
+                     WHERE state = 1 AND id > ?1
+                     ORDER BY id ASC
+                     LIMIT 32",
+                )
+                .map_err(|e| format!("Failed querying downloads snapshot: {e}"))?;
+            let rows = stmt
+                .query_map(params![prev_id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("Failed mapping downloads rows: {e}"))?;
+
+            let mut max_id = prev_id;
+            let mut paths = Vec::new();
+            for row in rows {
+                let (id, target_path, current_path) =
+                    row.map_err(|e| format!("Failed reading downloads row: {e}"))?;
+                if id > max_id {
+                    max_id = id;
+                }
+                let chosen = if target_path.trim().is_empty() {
+                    current_path.trim()
+                } else {
+                    target_path.trim()
+                };
+                if !chosen.is_empty() {
+                    paths.push(PathBuf::from(chosen));
+                }
+            }
+            Ok((max_id, paths))
+        }
+    }
+}
+
+fn spawn_browser_download_watcher(tx: mpsc::Sender<PathBuf>, state: Arc<DesktopRuntimeState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tracked: HashMap<PathBuf, (Option<HistoryStamp>, i64)> = HashMap::new();
+        let mut last_discovery = Instant::now() - BROWSER_PROFILE_REDISCOVERY_INTERVAL;
+
+        loop {
+            if last_discovery.elapsed() >= BROWSER_PROFILE_REDISCOVERY_INTERVAL {
+                last_discovery = Instant::now();
+                let discovered = tokio::task::spawn_blocking(resolve_chromium_history_files)
+                    .await
+                    .unwrap_or_default();
+                for hist_path in discovered {
+                    if tracked.contains_key(&hist_path) {
+                        continue;
+                    }
+                    let probe_path = hist_path.clone();
+                    let stamp = history_change_stamp(&hist_path);
+                    if let Ok(Ok((max_id, _))) = tokio::task::spawn_blocking(move || {
+                        read_chromium_downloads_snapshot(&probe_path, None)
+                    })
+                    .await
+                    {
+                        tracked.insert(hist_path, (stamp, max_id));
+                    }
+                }
+            }
+
+            if state.is_protection_enabled() {
+                let keys: Vec<PathBuf> = tracked.keys().cloned().collect();
+                for hist_path in keys {
+                    let Some(&(prev_stamp, prev_id)) = tracked.get(&hist_path) else {
+                        continue;
+                    };
+                    let current_stamp = history_change_stamp(&hist_path);
+                    if current_stamp.is_none() || current_stamp == prev_stamp {
+                        continue;
+                    }
+                    let snap_path = hist_path.clone();
+                    if let Ok(Ok((new_id, completed_paths))) =
+                        tokio::task::spawn_blocking(move || {
+                            read_chromium_downloads_snapshot(&snap_path, Some(prev_id))
+                        })
+                        .await
+                    {
+                        tracked.insert(hist_path, (current_stamp, new_id.max(prev_id)));
+                        for file_path in completed_paths {
+                            if file_path.is_file() {
+                                let _ = tx.send(file_path).await;
+                            }
+                        }
+                    } else {
+                        tracked.insert(hist_path, (current_stamp, prev_id));
+                    }
+                }
+            }
+
+            tokio::time::sleep(BROWSER_DOWNLOAD_POLL_INTERVAL).await;
+        }
+    });
+}
+
+/// Starts the background read-only file guard watching `Downloads`, `Zalo Received Files`,
+/// and completed Chromium browser downloads saved anywhere on disk.
+/// Detects spoofed double extensions / Unicode RLO / `MZ` magic headers / spoofed `.zip` entries
+/// locally in `< 10ms` and extracts PDF text + hidden URI links before sending to `POST /api/v1/scans`.
+pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
+    let watch_dirs = resolve_watch_directories();
     let (tx, mut rx) = mpsc::channel::<PathBuf>(64);
-    let mut watcher =
+    let browser_dl_tx = tx.clone();
+
+    let mut watcher = if watch_dirs.is_empty() {
+        None
+    } else {
         match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else {
                 return;
@@ -491,33 +897,31 @@ pub fn spawn_file_guard(app: AppHandle, state: Arc<DesktopRuntimeState>) {
                 let _ = tx.try_send(path);
             }
         }) {
-            Ok(w) => w,
+            Ok(w) => Some(w),
             Err(err) => {
                 eprintln!("Failed to initialize file_guard watcher: {err}");
-                return;
+                None
             }
-        };
+        }
+    };
 
-    let mut watching_any = false;
-    for (dir, recursive) in &watch_dirs {
-        let mode = if *recursive {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
-        if let Err(err) = watcher.watch(dir, mode) {
-            eprintln!(
-                "file_guard could not watch directory {}: {err}",
-                dir.display()
-            );
-        } else {
-            watching_any = true;
+    if let Some(w) = watcher.as_mut() {
+        for (dir, recursive) in &watch_dirs {
+            let mode = if *recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            if let Err(err) = w.watch(dir, mode) {
+                eprintln!(
+                    "file_guard could not watch directory {}: {err}",
+                    dir.display()
+                );
+            }
         }
     }
 
-    if !watching_any {
-        return;
-    }
+    spawn_browser_download_watcher(browser_dl_tx, Arc::clone(&state));
 
     tauri::async_runtime::spawn(async move {
         let _keep_watcher_alive = watcher;
@@ -1151,13 +1555,15 @@ pub(crate) async fn inspect_and_scan_manual_file(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_instant_file_threat_report, detect_double_extension, extract_pdf_data_from_bytes,
-        extract_text_file_data, has_unicode_rlo, inspect_file_instant,
-        is_direct_executable_extension, is_ignored_temp_file, is_supported_image_extension,
+        build_instant_file_threat_report, detect_double_extension,
+        discover_chromium_history_files_in, extract_pdf_data_from_bytes, extract_text_file_data,
+        has_unicode_rlo, inspect_file_instant, is_direct_executable_extension,
+        is_ignored_temp_file, is_supported_image_extension, read_chromium_downloads_snapshot,
         truncate_utf8_bytes, InstantFileThreat,
     };
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Document, Object, Stream};
+    use rusqlite::Connection;
     use shared_contract::{RecommendedAction, RiskLevel, ScanChannel};
     use std::fs;
     use std::path::PathBuf;
@@ -1352,5 +1758,158 @@ mod tests {
         assert!(is_direct_executable_extension("setup.exe"));
         assert!(is_direct_executable_extension("app.APK"));
         assert!(!is_direct_executable_extension("readme.txt"));
+    }
+
+    fn build_minimal_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let local_offset = u32::try_from(out.len()).expect("zip offset fits u32");
+            let name_bytes = name.as_bytes();
+            let name_len = u16::try_from(name_bytes.len()).expect("name len fits u16");
+            let data_len = u32::try_from(data.len()).expect("data len fits u32");
+
+            // Local file header (30 bytes + name + data)
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // compression (stored)
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc32 (unused by CD inspection)
+            out.extend_from_slice(&data_len.to_le_bytes());
+            out.extend_from_slice(&data_len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            // Central directory header (46 bytes + name)
+            cd.extend_from_slice(b"PK\x01\x02");
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+            cd.extend_from_slice(&0u16.to_le_bytes()); // method
+            cd.extend_from_slice(&0u16.to_le_bytes()); // time
+            cd.extend_from_slice(&0u16.to_le_bytes()); // date
+            cd.extend_from_slice(&0u32.to_le_bytes()); // crc32
+            cd.extend_from_slice(&data_len.to_le_bytes());
+            cd.extend_from_slice(&data_len.to_le_bytes());
+            cd.extend_from_slice(&name_len.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            cd.extend_from_slice(&0u16.to_le_bytes()); // disk number start
+            cd.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            cd.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            cd.extend_from_slice(&local_offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = u32::try_from(out.len()).expect("cd offset fits u32");
+        let cd_size = u32::try_from(cd.len()).expect("cd size fits u32");
+        let count = u16::try_from(entries.len()).expect("entry count fits u16");
+        out.extend_from_slice(&cd);
+
+        // End of Central Directory (22 bytes)
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn inspects_zip_central_directory_for_spoofed_entries_without_flagging_clean_zip() {
+        let clean_zip = build_minimal_zip(&[("HopDong.pdf", b"safe"), ("readme.txt", b"ok")]);
+        let clean_path = temp_test_file("HopDong.zip", &clean_zip);
+        let clean_threats = inspect_file_instant(&clean_path).expect("clean zip should inspect");
+        assert!(clean_threats.is_empty());
+        let _ = fs::remove_file(&clean_path);
+        if let Some(p) = clean_path.parent() {
+            let _ = fs::remove_dir(p);
+        }
+
+        let spoofed_zip = build_minimal_zip(&[
+            ("ThuMuc/readme.txt", b"ok"),
+            ("ThuMuc/HoaDon_Thang12.pdf.exe", b"decoy"),
+        ]);
+        let spoofed_path = temp_test_file("HoSo.zip", &spoofed_zip);
+        let spoofed_threats =
+            inspect_file_instant(&spoofed_path).expect("spoofed zip should inspect");
+        assert_eq!(
+            spoofed_threats,
+            vec![InstantFileThreat::SuspiciousArchiveEntry {
+                entry_name: "ThuMuc/HoaDon_Thang12.pdf.exe".to_owned(),
+                detail: "đuôi kép giả mạo .pdf.exe".to_owned(),
+            }]
+        );
+        let report = build_instant_file_threat_report("HoSo.zip", &spoofed_threats, 3);
+        assert!(report
+            .reasons_vi
+            .iter()
+            .any(|r| r.contains("HoaDon_Thang12.pdf.exe")));
+
+        let _ = fs::remove_file(&spoofed_path);
+        if let Some(p) = spoofed_path.parent() {
+            let _ = fs::remove_dir(p);
+        }
+    }
+
+    #[test]
+    fn chromium_download_snapshot_baselines_existing_rows_and_emits_only_new_completed_downloads() {
+        let root = std::env::temp_dir().join(format!("vergil_dl_watch_test_{}", Uuid::new_v4()));
+        let profile_dir = root.join("User Data").join("Default");
+        fs::create_dir_all(&profile_dir).expect("create mock browser profile dir");
+        let history_path = profile_dir.join("History");
+
+        let conn = Connection::open(&history_path).expect("create mock Chromium History db");
+        conn.execute_batch(
+            "CREATE TABLE downloads (
+                id INTEGER PRIMARY KEY,
+                current_path TEXT NOT NULL,
+                target_path TEXT NOT NULL,
+                state INTEGER NOT NULL
+            );",
+        )
+        .expect("create downloads table");
+        conn.execute(
+            "INSERT INTO downloads (id, current_path, target_path, state) VALUES (1, 'C:\\Downloads\\old.pdf', 'C:\\Downloads\\old.pdf', 1)",
+            [],
+        )
+        .expect("insert old row");
+
+        let discovered = discover_chromium_history_files_in(&[(root.join("User Data"), true)]);
+        assert_eq!(discovered, vec![history_path.clone()]);
+
+        let (base_id, base_paths) =
+            read_chromium_downloads_snapshot(&history_path, None).expect("baseline read");
+        assert_eq!(base_id, 1);
+        assert!(base_paths.is_empty());
+
+        conn.execute(
+            "INSERT INTO downloads (id, current_path, target_path, state) VALUES (2, 'D:\\Temp\\Unconfirmed.crdownload', 'D:\\Custom\\pending.pdf', 0)",
+            [],
+        )
+        .expect("insert in-progress row");
+        conn.execute(
+            "INSERT INTO downloads (id, current_path, target_path, state) VALUES (3, 'D:\\Temp\\Unconfirmed2.crdownload', 'D:\\CustomFolder\\HoaDon.pdf.exe', 1)",
+            [],
+        )
+        .expect("insert completed row");
+        drop(conn);
+
+        let (next_id, new_paths) =
+            read_chromium_downloads_snapshot(&history_path, Some(base_id)).expect("delta read");
+        assert_eq!(next_id, 3);
+        assert_eq!(
+            new_paths,
+            vec![PathBuf::from("D:\\CustomFolder\\HoaDon.pdf.exe")]
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

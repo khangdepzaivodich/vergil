@@ -12,8 +12,8 @@ pub use manager::{from_provider_dto, is_binary_available, to_provider_dto, Provi
 pub use openai_compat::{discover_provider_models, OpenAiCompatibleProvider};
 pub use registry::ProviderRegistry;
 pub use store::{
-    default_settings_path, load_persisted_settings, save_persisted_settings,
-    PersistedProviderSettings,
+    default_settings_path, load_persisted_secrets, load_persisted_settings,
+    save_persisted_settings, secrets_path_for, PersistedProviderSecrets, PersistedProviderSettings,
 };
 
 use crate::error::HarnessError;

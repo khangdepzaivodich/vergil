@@ -1,9 +1,12 @@
 use agent_harness::{
     load_persisted_settings, parse_agy_models, pick_default_agy_model, save_persisted_settings,
-    unwrap_cli_response_text, BudgetProvider, CliHarnessKind, CliHarnessProvider, HarnessConfig,
-    HarnessError, ProviderKind, ProviderManager, TimeBudgets,
+    secrets_path_for, unwrap_cli_response_text, BudgetProvider, CliHarnessKind, CliHarnessProvider,
+    HarnessConfig, HarnessError, ProviderKind, ProviderManager, TimeBudgets,
 };
-use shared_contract::{ProviderKindDto, UpdateProviderSettingsRequest};
+use shared_contract::{
+    LayaTriageSettingsUpdate, OpenAiCompatSettingsUpdate, ProviderKindDto,
+    UpdateProviderSettingsRequest,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
@@ -138,6 +141,90 @@ fn provider_settings_persistence_roundtrips_without_leaking_secrets_and_recovers
     assert_eq!(recovered.time_budgets(), TimeBudgets::default());
 
     save_persisted_settings(&tmp_path, &cfg)?;
+    let _ = fs::remove_file(&tmp_path);
+    let _ = fs::remove_file(secrets_path_for(&tmp_path));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn provider_api_keys_roundtrip_encrypted_via_windows_dpapi(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_path = std::env::temp_dir().join(format!("vergil-dpapi-{}.json", Uuid::new_v4()));
+    let secrets_path = secrets_path_for(&tmp_path);
+
+    let manager =
+        ProviderManager::with_persistence_path(HarnessConfig::default(), Some(tmp_path.clone()))?;
+    let _updated = manager.update(&UpdateProviderSettingsRequest {
+        default_provider: Some(ProviderKindDto::OpenaiCompatible),
+        agent_overrides: None,
+        openai_compat: Some(OpenAiCompatSettingsUpdate {
+            base_url: Some("https://api.openai.com/v1".to_owned()),
+            model: Some("gpt-4o-mini".to_owned()),
+            vision_model: None,
+            api_key: Some("sk-vergil-dpapi-test-secret-12345".to_owned()),
+            api_format: None,
+        }),
+        laya_triage: Some(LayaTriageSettingsUpdate {
+            enabled: Some(true),
+            mode: None,
+            variant: None,
+            base_url: Some("https://laya.example.com".to_owned()),
+            api_key: Some("laya-dpapi-test-secret-67890".to_owned()),
+            model: None,
+            threshold: None,
+        }),
+        cli_models: None,
+    })?;
+
+    let settings_raw = fs::read_to_string(&tmp_path)?;
+    assert!(!settings_raw.contains("sk-vergil-dpapi-test-secret-12345"));
+    assert!(!settings_raw.contains("laya-dpapi-test-secret-67890"));
+
+    assert!(secrets_path.is_file());
+    let dpapi_raw = fs::read_to_string(&secrets_path)?;
+    assert!(!dpapi_raw.contains("sk-vergil-dpapi-test-secret-12345"));
+    assert!(!dpapi_raw.contains("laya-dpapi-test-secret-67890"));
+
+    // Simulate restarting Vergil with an empty config: DPAPI secrets restore both keys automatically.
+    let reloaded =
+        ProviderManager::with_persistence_path(HarnessConfig::default(), Some(tmp_path.clone()))?;
+    let snap = reloaded.snapshot();
+    assert!(snap.openai_compat.has_api_key);
+    assert!(snap.laya_triage.has_api_key);
+    assert_eq!(snap.openai_compat.base_url, "https://api.openai.com/v1");
+    assert_eq!(snap.openai_compat.model, "gpt-4o-mini");
+
+    // Corrupt DPAPI file must recover gracefully without crashing.
+    fs::write(&secrets_path, "not-valid-dpapi-base64")?;
+    let recovered =
+        ProviderManager::with_persistence_path(HarnessConfig::default(), Some(tmp_path.clone()))?;
+    assert!(!recovered.snapshot().openai_compat.has_api_key);
+
+    // Clearing both keys removes the encrypted companion file from disk.
+    let _cleared = manager.update(&UpdateProviderSettingsRequest {
+        default_provider: None,
+        agent_overrides: None,
+        openai_compat: Some(OpenAiCompatSettingsUpdate {
+            base_url: None,
+            model: None,
+            vision_model: None,
+            api_key: Some(String::new()),
+            api_format: None,
+        }),
+        laya_triage: Some(LayaTriageSettingsUpdate {
+            enabled: None,
+            mode: None,
+            variant: None,
+            base_url: None,
+            api_key: Some(String::new()),
+            model: None,
+            threshold: None,
+        }),
+        cli_models: None,
+    })?;
+    assert!(!secrets_path.exists());
+
     let _ = fs::remove_file(&tmp_path);
     Ok(())
 }
